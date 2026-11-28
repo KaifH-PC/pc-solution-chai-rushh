@@ -477,28 +477,65 @@ export function createLaptopRepairBannerTexture(anisotropy: number): THREE.Canva
   return finalizeTexture(canvas, anisotropy, true, 1, 1);
 }
 
-/** Roadside Tea Shop signboard ("SHARMA CHAI STALL") */
+/** Authentic Indian roadside Tea Shop signboard ("SHARMA CHAI TAPRI — ₹10 CHAI") */
 export function createTeaShopSignTexture(anisotropy: number): THREE.CanvasTexture {
-  const [canvas, ctx] = makeCanvas(512, 160);
-  const grad = ctx.createLinearGradient(0, 0, 512, 160);
-  grad.addColorStop(0, '#c83e1b');
-  grad.addColorStop(0.5, '#e67217');
-  grad.addColorStop(1, '#c83e1b');
+  const [canvas, ctx] = makeCanvas(512, 176);
+  const grad = ctx.createLinearGradient(0, 0, 512, 176);
+  grad.addColorStop(0, '#b52b16');
+  grad.addColorStop(0.5, '#de5d14');
+  grad.addColorStop(1, '#b52b16');
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 160);
+  ctx.fillRect(0, 0, 512, 176);
 
-  ctx.strokeStyle = '#ffdf73';
+  // Subtle hand-painted weathered wood board sheen
+  for (let i = 0; i < 400; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,244,210,0.06)' : 'rgba(42,10,4,0.08)';
+    ctx.fillRect(Math.random() * 512, Math.random() * 176, 18, 3);
+  }
+
+  // Classic double yellow-green dhaba border
+  ctx.strokeStyle = '#ffdf6b';
   ctx.lineWidth = 8;
-  ctx.strokeRect(8, 8, 496, 144);
+  ctx.strokeRect(8, 8, 496, 160);
+  ctx.strokeStyle = '#15803d';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(18, 18, 476, 140);
 
-  ctx.fillStyle = '#fff8de';
-  ctx.font = '900 44px sans-serif';
+  // Small painted kulhad cup emblems on both corners
+  for (const cx of [54, 458]) {
+    ctx.fillStyle = '#fef3c7';
+    ctx.beginPath();
+    ctx.moveTo(cx - 14, 72);
+    ctx.lineTo(cx + 14, 72);
+    ctx.lineTo(cx + 10, 102);
+    ctx.lineTo(cx - 10, 102);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#fffbeb';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, 60, 6, Math.PI, 0);
+    ctx.stroke();
+  }
+
+  // Main title
+  ctx.fillStyle = '#2d0b05';
+  ctx.font = '900 41px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('SHARMA CHAI STALL', 256, 74);
+  ctx.fillText('SHARMA CHAI TAPRI', 258, 76);
+  ctx.fillStyle = '#fff9e6';
+  ctx.fillText('SHARMA CHAI TAPRI', 256, 73);
 
-  ctx.fillStyle = '#ffe588';
-  ctx.font = 'bold 24px sans-serif';
-  ctx.fillText('HOT MASALA KULHAD CHAI · NO UDHAAR!', 256, 124);
+  // Price banner strip
+  ctx.fillStyle = '#fde047';
+  ctx.fillRect(74, 96, 364, 48);
+  ctx.strokeStyle = '#7c2d12';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(74, 96, 364, 48);
+
+  ctx.fillStyle = '#7c1d0a';
+  ctx.font = '900 26px sans-serif';
+  ctx.fillText('₹10 CHAI · ₹20 DUO · ₹50 TRAY', 256, 129);
 
   return finalizeTexture(canvas, anisotropy, true, 1, 1);
 }
@@ -524,29 +561,168 @@ export function createKhataBookTexture(anisotropy: number): THREE.CanvasTexture 
   return finalizeTexture(canvas, anisotropy, true, 1, 1);
 }
 
-/** Coin emblem texture with Rupee symbol */
-export function createCoinEmblemTexture(anisotropy: number): THREE.CanvasTexture {
+/** Bimetallic Indian Rupee Coin (silver outer ring + warm gold center with crisp ₹5 or ₹10 emblem) */
+export function createRupeeCoinTexture(anisotropy: number, value: 5 | 10): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 256);
-  const grad = ctx.createRadialGradient(128, 128, 22, 128, 128, 124);
-  grad.addColorStop(0, '#fff3b8');
-  grad.addColorStop(0.65, '#ebb236');
-  grad.addColorStop(1, '#9e6811');
-  ctx.fillStyle = grad;
+  // Outer silver-nickel ring
+  const outerGrad = ctx.createRadialGradient(112, 104, 30, 128, 128, 128);
+  outerGrad.addColorStop(0, '#f8fafc');
+  outerGrad.addColorStop(0.65, '#cbd5e1');
+  outerGrad.addColorStop(1, '#64748b');
+  ctx.fillStyle = outerGrad;
   ctx.fillRect(0, 0, 256, 256);
 
-  ctx.strokeStyle = '#7a4d09';
-  ctx.lineWidth = 10;
+  // Subtle milled notch ticks around rim
+  ctx.strokeStyle = 'rgba(51, 65, 85, 0.55)';
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(128 + Math.cos(a) * 108, 128 + Math.sin(a) * 108);
+    ctx.lineTo(128 + Math.cos(a) * 122, 128 + Math.sin(a) * 122);
+    ctx.stroke();
+  }
+
+  // Inner brass/gold core (extra bright & larger on ₹10 coin!)
+  const innerRadius = value === 10 ? 94 : 86;
+  const innerGrad = ctx.createRadialGradient(116, 108, 12, 128, 128, innerRadius);
+  if (value === 10) {
+    innerGrad.addColorStop(0, '#fff7c2');
+    innerGrad.addColorStop(0.55, '#f5b82e');
+    innerGrad.addColorStop(1, '#b4690e');
+  } else {
+    innerGrad.addColorStop(0, '#fef3c7');
+    innerGrad.addColorStop(0.6, '#e2a83b');
+    innerGrad.addColorStop(1, '#925a12');
+  }
+  ctx.fillStyle = innerGrad;
   ctx.beginPath();
-  ctx.arc(128, 128, 108, 0, Math.PI * 2);
+  ctx.arc(128, 128, innerRadius, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#78350f';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(128, 128, innerRadius, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.fillStyle = '#7a4a08';
-  ctx.font = '900 112px sans-serif';
+  // Crisp embossed "₹5" / "₹10" denomination
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('₹', 128, 134);
+  ctx.font = value === 10 ? '900 84px sans-serif' : '900 94px sans-serif';
+  ctx.fillStyle = '#fffbeb';
+  ctx.fillText(`₹${value}`, 130, 134);
+  ctx.fillStyle = '#5c2c06';
+  ctx.fillText(`₹${value}`, 127, 131);
 
   return finalizeTexture(canvas, anisotropy, true, 1, 1);
+}
+
+/** Glowing Cyan-and-Gold PC Tech Coin emblem (Leg 2 Shop & Gear currency!) */
+export function createTechCoinTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 256);
+  // Metallic gold outer bezel
+  const rimGrad = ctx.createRadialGradient(110, 100, 30, 128, 128, 128);
+  rimGrad.addColorStop(0, '#fef08a');
+  rimGrad.addColorStop(0.7, '#eab308');
+  rimGrad.addColorStop(1, '#854d0e');
+  ctx.fillStyle = rimGrad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Electric cyan tech core
+  const coreGrad = ctx.createRadialGradient(128, 118, 12, 128, 128, 96);
+  coreGrad.addColorStop(0, '#a5f3fc');
+  coreGrad.addColorStop(0.45, '#06b6d4');
+  coreGrad.addColorStop(1, '#0e4f6e');
+  ctx.fillStyle = coreGrad;
+  ctx.beginPath();
+  ctx.arc(128, 128, 96, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#fde047';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.arc(128, 128, 96, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Crisp CPU microchip + circuit pins in center
+  ctx.strokeStyle = '#e0f2fe';
+  ctx.lineWidth = 6;
+  for (let i = -1; i <= 1; i++) {
+    const off = i * 24;
+    // Top & bottom pins
+    ctx.beginPath();
+    ctx.moveTo(128 + off, 60);
+    ctx.lineTo(128 + off, 84);
+    ctx.moveTo(128 + off, 172);
+    ctx.lineTo(128 + off, 196);
+    // Left & right pins
+    ctx.moveTo(60, 128 + off);
+    ctx.lineTo(84, 128 + off);
+    ctx.moveTo(172, 128 + off);
+    ctx.lineTo(196, 128 + off);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#082f49';
+  ctx.fillRect(84, 84, 88, 88);
+  ctx.strokeStyle = '#fef08a';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(84, 84, 88, 88);
+
+  // Inner glowing "PC" monogram
+  ctx.fillStyle = '#67e8f9';
+  ctx.font = '900 42px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('PC', 128, 130);
+
+  return finalizeTexture(canvas, anisotropy, true, 1, 1);
+}
+
+/** Legacy alias kept for compatibility */
+export function createCoinEmblemTexture(anisotropy: number): THREE.CanvasTexture {
+  return createRupeeCoinTexture(anisotropy, 5);
+}
+
+/** Floating overhead 3D sprite badge for chasing customers (💻!, 🖨️!, 💢) */
+export function createChaserBadgeTexture(
+  symbol: '💻!' | '🖨️!' | '💢',
+  accentHex: string
+): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(160, 160);
+  ctx.clearRect(0, 0, 160, 160);
+
+  // Speech bubble badge with dark crisp outline
+  ctx.fillStyle = '#140f0c';
+  ctx.beginPath();
+  ctx.arc(80, 74, 58, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.arc(80, 74, 51, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bubble pointer tail
+  ctx.fillStyle = '#140f0c';
+  ctx.beginPath();
+  ctx.moveTo(66, 124);
+  ctx.lineTo(94, 124);
+  ctx.lineTo(80, 152);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 50px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(symbol, 80, 77);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /**

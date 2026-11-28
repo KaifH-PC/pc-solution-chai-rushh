@@ -91,7 +91,7 @@ export const VideoCutsceneOverlay: React.FC<VideoCutsceneOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0705]"
+      className="fixed inset-0 z-50 w-screen h-dvh overflow-hidden flex items-center justify-center bg-[#080504]"
       role="dialog"
       aria-label="Cutscene video"
     >
@@ -103,14 +103,17 @@ export const VideoCutsceneOverlay: React.FC<VideoCutsceneOverlayProps> = ({
         muted={muted || autoplayMuted}
         onEnded={finish}
         onError={finish}
-        className="w-full h-full object-contain select-none"
+        className="w-full h-full max-w-full max-h-full object-contain select-none"
       />
 
       {autoplayMuted && !muted && (
         <button
           type="button"
           onClick={handleEnableSound}
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl bg-[#18100b]/92 border border-amber-400/55 px-4 py-2.5 text-xs sm:text-sm font-bold text-amber-200 hover:bg-[#2a1c13] cursor-pointer shadow-xl"
+          style={{
+            bottom: 'max(1.25rem, env(safe-area-inset-bottom))',
+          }}
+          className="fixed left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-xl bg-[#18100b]/92 border border-amber-400/55 px-4 py-2.5 text-xs sm:text-sm font-bold text-amber-200 hover:bg-[#2a1c13] cursor-pointer shadow-xl"
         >
           <Volume2 className="w-4 h-4" />
           <span>Tap for Sound</span>
@@ -122,8 +125,8 @@ export const VideoCutsceneOverlay: React.FC<VideoCutsceneOverlayProps> = ({
         onClick={finish}
         aria-label="Skip cutscene"
         style={{
-          top: 'max(1rem, env(safe-area-inset-top))',
-          right: 'max(1rem, env(safe-area-inset-right))',
+          top: 'max(0.875rem, env(safe-area-inset-top))',
+          right: 'max(0.875rem, env(safe-area-inset-right))',
         }}
         className="fixed z-50 flex items-center gap-1.5 rounded-xl bg-[#18100b]/92 hover:bg-[#2b1d14] active:scale-95 border border-amber-400/60 px-4 py-2.5 text-sm font-display font-extrabold text-amber-200 shadow-2xl transition-all cursor-pointer"
       >

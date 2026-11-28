@@ -10,6 +10,10 @@ export type GamePhase =
 
 export type RunLeg = 'to_teashop' | 'to_pc_solution';
 
+export type DifficultyId = 'easy' | 'medium' | 'hard';
+
+export type CurrencyKind = 'rupee_5' | 'rupee_10' | 'tech_coin';
+
 export type ChaiTier = 'udhaar' | 'boss_only' | 'boss_and_me' | 'vip_tray';
 
 export type PlayerMood =
@@ -45,10 +49,10 @@ export type AbilityId = 'tea_shield' | 'coin_magnet' | 'chai_dash' | 'second_win
 export type PowerUpKind = 'chai_board' | 'coin_magnet' | 'kadak_boost' | 'extra_tea';
 
 /**
- * 10 Authentic Indian Computer-Market Street Obstacles:
+ * 11 Authentic Indian Computer-Market Street Obstacles:
  * - Jumpable Low: cat6_cables, printer_boxes, smoking_ups, stray_dog
  * - Slide-Under High: fiber_loops, repair_banner, monitor_carriers
- * - Moving / Lane-Blocking: rickshaw, cpu_scooter, customer_blocker
+ * - Moving Vehicles & Lane Blockers: rickshaw, cpu_scooter, compact_car, customer_blocker
  */
 export type ObstacleKind =
   | 'cat6_cables'
@@ -60,12 +64,113 @@ export type ObstacleKind =
   | 'monitor_carriers'
   | 'rickshaw'
   | 'cpu_scooter'
+  | 'compact_car'
   | 'customer_blocker';
 
 export const GAME_TITLE = 'PC Solution The Chai Rush!';
 
 export const PC_SOLUTION_SHOP_IMAGE =
   '/assets/aistudio/Image_November_27__2026_-_2_56PM_8711950b';
+
+export interface DifficultyConfig {
+  id: DifficultyId;
+  label: string;
+  sceneryName: string;
+  subtitle: string;
+  legDistance: number;
+  parTimeSec: number;
+  baseSpeed: number;
+  trafficSpeed: number;
+  obstacleGapSegments: number; // higher = wider spacing
+  twoBlockChance: number;
+  comboChance: number;
+  vehicleChance: number;
+  techCoinMultiplier: number;
+  skyTop: number;
+  skyMid: number;
+  fogColor: number;
+  fogDensity: number;
+  sunColor: number;
+  sunIntensity: number;
+  hemiSky: number;
+  hemiGround: number;
+  sunDir: [number, number, number];
+}
+
+export const DIFFICULTY_LIST: readonly DifficultyConfig[] = [
+  {
+    id: 'easy',
+    label: 'Easy',
+    sceneryName: 'Morning Bazaar',
+    subtitle: 'Crisp morning sky, lighter traffic & wider obstacle spacing',
+    legDistance: 720,
+    parTimeSec: 84,
+    baseSpeed: 18.2,
+    trafficSpeed: 6.0,
+    obstacleGapSegments: 2,
+    twoBlockChance: 0.28,
+    comboChance: 0.2,
+    vehicleChance: 0.24,
+    techCoinMultiplier: 1.0,
+    skyTop: 0x2b8be0,
+    skyMid: 0x8cc9f5,
+    fogColor: 0xdbeeff,
+    fogDensity: 0.0085,
+    sunColor: 0xfff5d6,
+    sunIntensity: 2.35,
+    hemiSky: 0xd6eeff,
+    hemiGround: 0x6f5a44,
+    sunDir: [0.42, 0.56, -0.71],
+  },
+  {
+    id: 'medium',
+    label: 'Medium',
+    sceneryName: 'Afternoon Rush',
+    subtitle: 'Warm sunlit afternoon, jump-slide combos & brisk oncoming autos',
+    legDistance: 860,
+    parTimeSec: 88,
+    baseSpeed: 21.8,
+    trafficSpeed: 8.6,
+    obstacleGapSegments: 1,
+    twoBlockChance: 0.52,
+    comboChance: 0.42,
+    vehicleChance: 0.36,
+    techCoinMultiplier: 1.25,
+    skyTop: 0x3b7ec2,
+    skyMid: 0xd9a774,
+    fogColor: 0xedc38e,
+    fogDensity: 0.0102,
+    sunColor: 0xffd894,
+    sunIntensity: 2.42,
+    hemiSky: 0xffe2b3,
+    hemiGround: 0x6c482d,
+    sunDir: [0.45, 0.38, -0.81],
+  },
+  {
+    id: 'hard',
+    label: 'Hard',
+    sceneryName: 'Golden-Hour Chaos',
+    subtitle: 'Deep golden-hour rush, tight combos, fast cars & high-risk ₹10 lines',
+    legDistance: 1000,
+    parTimeSec: 94,
+    baseSpeed: 25.4,
+    trafficSpeed: 11.4,
+    obstacleGapSegments: 1,
+    twoBlockChance: 0.7,
+    comboChance: 0.62,
+    vehicleChance: 0.48,
+    techCoinMultiplier: 1.5,
+    skyTop: 0x4b3b6e,
+    skyMid: 0xc96c44,
+    fogColor: 0xe29254,
+    fogDensity: 0.0118,
+    sunColor: 0xffb662,
+    sunIntensity: 2.38,
+    hemiSky: 0xffc48c,
+    hemiGround: 0x54311e,
+    sunDir: [0.48, 0.22, -0.85],
+  },
+];
 
 export interface PortraitProfile {
   name: string;
@@ -166,11 +271,13 @@ export interface StreetPhase {
 }
 
 export interface SaveData {
+  /** Persistent PC Tech Coins bank earned strictly during Leg 2 & Boss Verdicts */
   coins: number;
   bestScore: number;
   bestDistance: number;
   highestPhase: number;
   totalTeaCups: number;
+  difficulty: DifficultyId;
   selectedCharacter: CharacterId;
   equippedSkin: SkinId;
   unlockedSkins: SkinId[];
@@ -184,12 +291,20 @@ export interface SaveData {
 export interface RunStats {
   score: number;
   distance: number;
+  difficulty: DifficultyId;
+  difficultyLabel: string;
+  sceneryName: string;
   streetPhase: number;
   streetName: string;
   leg: RunLeg;
   legDistance: number;
   legTargetDistance: number;
   legProgress: number; // 0..1
+  /** Leg 1 Indian Rupees collected for Sharma Chai Tapri (never added to Shop & Gear bank) */
+  leg1Rupees: number;
+  /** Leg 2 PC Tech Coins collected on the return sprint (saved to Shop & Gear bank) */
+  leg2TechCoins: number;
+  /** Active leg display counter (leg1Rupees on Leg 1, leg2TechCoins on Leg 2) */
   coinsCollected: number;
   totalCoinsAvailable: number;
   chaiPrice: number;
@@ -371,7 +486,7 @@ export const GEARS: GearDefinition[] = [
   {
     id: 'sneakers',
     name: 'Bazaar Sneakers',
-    shortDesc: 'Snappier Subway-style lane switches & higher jumps',
+    shortDesc: 'Snappier lane switches & higher jumps over street hazards',
     maxLevel: 5,
     baseCost: 80,
     costStep: 90,
@@ -380,7 +495,7 @@ export const GEARS: GearDefinition[] = [
   {
     id: 'chai_flask',
     name: 'Kulhad Boost Flask',
-    shortDesc: 'Longer Tea Cup speed rush & bigger Taste bonus',
+    shortDesc: 'Longer Tea Cup speed rush & bigger Leg 2 Tech Coin bonus',
     maxLevel: 5,
     baseCost: 90,
     costStep: 100,
@@ -388,66 +503,66 @@ export const GEARS: GearDefinition[] = [
   },
   {
     id: 'magnet_charm',
-    name: 'Coin Magnet Charm',
-    shortDesc: 'Wider coin sweep across lanes & extra coin points',
+    name: 'Magnet Booster Coil',
+    shortDesc: 'Extends active Coin Magnet duration & 3-lane pull sweep when activated',
     maxLevel: 5,
     baseCost: 100,
     costStep: 110,
-    statLabel: (lv) => `${(2.0 + (lv - 1) * 0.95).toFixed(1)}m Pull`,
+    statLabel: (lv) => `+${(lv - 1) * 1.2}s Active Magnet`,
   },
   {
     id: 'bamboo_ward',
     name: 'Chai Tray Shield',
-    shortDesc: 'Extra crash shields that protect both you & your tea',
+    shortDesc: 'Single-hit crash shield (shatters on 1 impact + 1.2s i-frames)',
     maxLevel: 5,
     baseCost: 120,
     costStep: 130,
-    statLabel: (lv) => `${lv} Shield${lv > 1 ? 's' : ''}`,
+    statLabel: (lv) => (lv >= 4 ? '2 Single-Hit Shields' : lv >= 2 ? '1 Single-Hit Shield' : '0 Start Shields'),
   },
 ];
 
 export const ABILITIES: AbilityDefinition[] = [
   {
     id: 'tea_shield',
-    name: 'Chai-Board Hoverboard',
-    shortDesc: 'Double-tap to ride a hoverboard that smashes traffic for 6s',
-    roleLabel: 'Active · Hoverboard Shield',
+    name: 'Chai-Board Shield',
+    shortDesc: 'Ride a hoverboard that absorbs 1 crash hit, then shatters with 1.2s safety',
+    roleLabel: 'Active · 1-Hit Hoverboard',
     cost: 0,
-    cooldownSec: 15,
-    durationSec: 6.2,
+    cooldownSec: 18,
+    durationSec: 5.5,
     isPassive: false,
     accentHex: '#34d399',
   },
   {
     id: 'coin_magnet',
     name: 'Bazaar Coin Magnet',
-    shortDesc: 'Sweeps every coin across all 3 lanes into your pocket for 8s',
+    shortDesc: 'Pulls ₹ Rupees (Leg 1) or PC Tech Coins (Leg 2) across all 3 lanes while active',
     roleLabel: 'Active · 3-Lane Vacuum',
     cost: 160,
-    cooldownSec: 14,
-    durationSec: 8,
+    cooldownSec: 15,
+    durationSec: 7.5,
     isPassive: false,
     accentHex: '#f5c851',
   },
   {
     id: 'chai_dash',
     name: 'Masala Turbo Dash',
-    shortDesc: 'Invincible hypersprint blast with 2x score burst',
+    shortDesc: 'Short invincible hypersprint burst with 2x score surge',
     roleLabel: 'Active · Invincible Surge',
     cost: 300,
-    cooldownSec: 17,
-    durationSec: 4.5,
+    cooldownSec: 18,
+    durationSec: 4.0,
     isPassive: false,
     accentHex: '#fb923c',
   },
   {
     id: 'second_wind',
     name: 'Second Wind Kadak',
-    shortDesc: 'Auto-blasts Needy Customers back once per run if caught',
-    roleLabel: 'Passive · Auto Escape',
+    shortDesc: 'Auto-blasts chasing customers back once per run if caught',
+    roleLabel: 'Passive · 1x Auto Escape',
     cost: 380,
     cooldownSec: 0,
-    durationSec: 2.5,
+    durationSec: 2.2,
     isPassive: true,
     accentHex: '#38bdf8',
   },
@@ -456,92 +571,56 @@ export const ABILITIES: AbilityDefinition[] = [
 export const STREET_PHASES: StreetPhase[] = [
   {
     phase: 1,
-    name: 'Station Road Tech Market',
-    subtitle: 'Morning chai rush right outside PC Solution',
-    legDistance: 780,
-    chaiPrice: 15,
-    parTimeSec: 82,
-    baseSpeed: 19.5,
-    trafficSpeed: 6.5,
-    skyTop: 0x4c8cc9,
-    fogColor: 0xe6bc88,
-    fogDensity: 0.0108,
-    sunColor: 0xffd996,
+    name: 'Morning Bazaar',
+    subtitle: 'Crisp morning chai rush outside PC Solution',
+    legDistance: 720,
+    chaiPrice: 10,
+    parTimeSec: 84,
+    baseSpeed: 18.2,
+    trafficSpeed: 6.0,
+    skyTop: 0x2b8be0,
+    fogColor: 0xdbeeff,
+    fogDensity: 0.0085,
+    sunColor: 0xfff5d6,
     sunIntensity: 2.35,
-    hemiSky: 0xffe0ad,
-    hemiGround: 0x6b462c,
+    hemiSky: 0xd6eeff,
+    hemiGround: 0x6f5a44,
     roadTint: 0x2a2d35,
   },
   {
     phase: 2,
-    name: 'Nehru Computer Chowk',
-    subtitle: 'Heavier auto-rickshaws, CPU scooters & honking noon rush',
-    legDistance: 980,
-    chaiPrice: 25,
-    parTimeSec: 94,
-    baseSpeed: 22.2,
-    trafficSpeed: 8.4,
-    skyTop: 0x4481bf,
-    fogColor: 0xe4b57e,
-    fogDensity: 0.0108,
-    sunColor: 0xffd285,
-    sunIntensity: 2.4,
-    hemiSky: 0xffdba4,
-    hemiGround: 0x6c462b,
+    name: 'Afternoon Rush',
+    subtitle: 'Warm sunlit afternoon autos, scooters & jump-slide combos',
+    legDistance: 860,
+    chaiPrice: 10,
+    parTimeSec: 88,
+    baseSpeed: 21.8,
+    trafficSpeed: 8.6,
+    skyTop: 0x3b7ec2,
+    fogColor: 0xedc38e,
+    fogDensity: 0.0102,
+    sunColor: 0xffd894,
+    sunIntensity: 2.42,
+    hemiSky: 0xffe2b3,
+    hemiGround: 0x6c482d,
     roadTint: 0x282b33,
   },
   {
     phase: 3,
-    name: 'Golden Hour Hardware Gali',
-    subtitle: 'Festive bunting, eager walk-in customers & fast traffic',
-    legDistance: 1180,
-    chaiPrice: 35,
-    parTimeSec: 104,
-    baseSpeed: 25.0,
-    trafficSpeed: 10.2,
-    skyTop: 0xd98952,
-    fogColor: 0xd99b66,
-    fogDensity: 0.012,
-    sunColor: 0xffbe73,
-    sunIntensity: 2.25,
-    hemiSky: 0xffcfa0,
-    hemiGround: 0x593a27,
+    name: 'Golden-Hour Chaos',
+    subtitle: 'Deep golden-hour traffic chaos, fast cars & high-risk ₹10 lines',
+    legDistance: 1000,
+    chaiPrice: 10,
+    parTimeSec: 94,
+    baseSpeed: 25.4,
+    trafficSpeed: 11.4,
+    skyTop: 0x4b3b6e,
+    fogColor: 0xe29254,
+    fogDensity: 0.0118,
+    sunColor: 0xffb662,
+    sunIntensity: 2.38,
+    hemiSky: 0xffc48c,
+    hemiGround: 0x54311e,
     roadTint: 0x36363c,
-  },
-  {
-    phase: 4,
-    name: 'Evening Rush IT Plaza',
-    subtitle: 'Glowing headlights, sparking UPS units & printer emergencies',
-    legDistance: 1370,
-    chaiPrice: 45,
-    parTimeSec: 112,
-    baseSpeed: 27.8,
-    trafficSpeed: 12.0,
-    skyTop: 0x4b5c82,
-    fogColor: 0x6e687f,
-    fogDensity: 0.013,
-    sunColor: 0xffc88a,
-    sunIntensity: 1.85,
-    hemiSky: 0x8ea4d6,
-    hemiGround: 0x352c38,
-    roadTint: 0x2f3138,
-  },
-  {
-    phase: 5,
-    name: 'Festival Grand Computer Bazaar',
-    subtitle: 'Peak speed, nonstop horns & legendary elachi chai',
-    legDistance: 1570,
-    chaiPrice: 55,
-    parTimeSec: 120,
-    baseSpeed: 30.8,
-    trafficSpeed: 13.8,
-    skyTop: 0xcf7c3c,
-    fogColor: 0xdba565,
-    fogDensity: 0.0115,
-    sunColor: 0xffe094,
-    sunIntensity: 2.35,
-    hemiSky: 0xffe0a6,
-    hemiGround: 0x5c3e24,
-    roadTint: 0x33353b,
   },
 ];

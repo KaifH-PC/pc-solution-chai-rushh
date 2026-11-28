@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { TempleRunEngine } from './game/TempleRunEngine';
+import { MidRunCutsceneKind, TempleRunEngine } from './game/TempleRunEngine';
 import {
   AbilityId,
   ChaiTier,
   CharacterId,
+  DifficultyId,
   GamePhase,
   GearId,
   RunStats,
@@ -11,6 +12,7 @@ import {
   SkinId,
 } from './game/types';
 import {
+  CHAI_TIER_PRICES,
   loadSaveData,
   MAX_TEA_HITS,
   persistSaveData,
@@ -28,14 +30,25 @@ import { VideoCutsceneOverlay } from './components/VideoCutsceneOverlay';
 
 const VIDEO_PATHS = {
   intro: '/assets/aistudio/intro.mp4',
+  teaArrive: '/assets/aistudio/tea-shop-arrive.mp4',
+  teaLeave: '/assets/aistudio/tea-shop-leave.mp4',
+  teaSpillUTurn: '/assets/aistudio/tea-spill-uturn.mp4',
   allChai: '/assets/aistudio/ending-all-chai.mp4',
   bossAndMe: '/assets/aistudio/ending-boss-and-me.mp4',
   bossOnly: '/assets/aistudio/ending-boss-only.mp4',
   caught: '/assets/aistudio/ending-caught.mp4',
 } as const;
 
+type CutsceneMode =
+  | 'intro_start'
+  | 'intro_preview'
+  | 'tea_arrive'
+  | 'tea_leave'
+  | 'tea_spill_uturn'
+  | 'ending';
+
 interface ActiveCutscene {
-  mode: 'intro_start' | 'intro_preview' | 'ending';
+  mode: CutsceneMode;
   src: string;
 }
 
@@ -52,22 +65,33 @@ function resolveEndingVideoSrc(phase: GamePhase, latestStats: RunStats): string 
   return VIDEO_PATHS.bossOnly;
 }
 
+function resolveMidRunVideoSrc(kind: MidRunCutsceneKind): string {
+  if (kind === 'tea_arrive') return VIDEO_PATHS.teaArrive;
+  if (kind === 'tea_leave') return VIDEO_PATHS.teaLeave;
+  return VIDEO_PATHS.teaSpillUTurn;
+}
+
 const INITIAL_STATS: RunStats = {
   score: 0,
   distance: 0,
+  difficulty: 'easy',
+  difficultyLabel: 'Easy',
+  sceneryName: 'Morning Bazaar',
   streetPhase: 1,
-  streetName: 'Station Road Tech Market',
+  streetName: 'Morning Bazaar',
   leg: 'to_teashop',
   legDistance: 0,
-  legTargetDistance: 780,
+  legTargetDistance: 720,
   legProgress: 0,
+  leg1Rupees: 0,
+  leg2TechCoins: 0,
   coinsCollected: 0,
-  totalCoinsAvailable: 240,
-  chaiPrice: 15,
+  totalCoinsAvailable: 0,
+  chaiPrice: CHAI_TIER_PRICES.boss_only,
   tierPrices: {
-    boss_only: 15,
-    boss_and_me: 30,
-    vip_tray: 45,
+    boss_only: CHAI_TIER_PRICES.boss_only,
+    boss_and_me: CHAI_TIER_PRICES.boss_and_me,
+    vip_tray: CHAI_TIER_PRICES.vip_tray,
   },
   chaiMoneyReady: false,
   chaiTier: null,
@@ -81,19 +105,19 @@ const INITIAL_STATS: RunStats = {
   maxTeaHits: MAX_TEA_HITS,
   refillCount: 0,
   elapsedSec: 0,
-  parTimeSec: 82,
-  speed: 19.5,
+  parTimeSec: 84,
+  speed: 18.2,
   speedMultiplier: 1,
   teaRushTimer: 0,
   teaRushMax: 4.5,
-  shields: 1,
-  maxShields: 1,
+  shields: 0,
+  maxShields: 0,
   customerProximity: 0.25,
   stumbleWarning: false,
   abilityCooldown: 0,
-  abilityMaxCooldown: 15,
+  abilityMaxCooldown: 18,
   abilityActiveTimer: 0,
-  abilityActiveMax: 6.2,
+  abilityActiveMax: 5.5,
   secondWindAvailable: false,
   storedPowerUp: null,
   activePowerUpKind: null,
@@ -116,8 +140,9 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<TempleRunEngine | null>(null);
   const latestStatsRef = useRef<RunStats>(INITIAL_STATS);
+  const saveRef = useRef<SaveData>(loadSaveData());
 
-  const [save, setSave] = useState<SaveData>(() => loadSaveData());
+  const [save, setSave] = useState<SaveData>(() => saveRef.current);
   const [phase, setPhase] = useState<GamePhase>('title');
   const [stats, setStats] = useState<RunStats>(INITIAL_STATS);
   const [shopOpen, setShopOpen] = useState(false);
@@ -126,6 +151,7 @@ export default function App() {
   const applySaveUpdate = useCallback((updater: (prev: SaveData) => SaveData) => {
     setSave((prev) => {
       const next = updater(prev);
+      saveRef.current = next;
       persistSaveData(next);
       engineRef.current?.updateSave(next);
       return next;
@@ -145,6 +171,7 @@ export default function App() {
     if (!mountEl) return;
 
     const initialSave = loadSaveData();
+    saveRef.current = initialSave;
     const engine = new TempleRunEngine(mountEl, initialSave, {
       onPhaseChange: (nextPhase) => {
         setPhase(nextPhase);
@@ -153,6 +180,13 @@ export default function App() {
           const videoSrc = resolveEndingVideoSrc(nextPhase, latestStatsRef.current);
           setActiveCutscene({ mode: 'ending', src: videoSrc });
         }
+      },
+      onMidRunCutscene: (kind) => {
+        engine.setExternalVideoPlaying(true);
+        setActiveCutscene({
+          mode: kind,
+          src: resolveMidRunVideoSrc(kind),
+        });
       },
       onStatsChange: (nextStats) => {
         latestStatsRef.current = nextStats;
@@ -164,7 +198,7 @@ export default function App() {
 
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
-      engine.startRun(1, true);
+      engine.startRun(initialSave.difficulty, true);
     }
 
     return () => {
@@ -191,10 +225,26 @@ export default function App() {
     const completed = activeCutscene;
     setActiveCutscene(null);
     engineRef.current?.setExternalVideoPlaying(false);
-    if (completed?.mode === 'intro_start') {
-      engineRef.current?.startRun(1, true);
+    if (!completed) return;
+
+    if (completed.mode === 'intro_start') {
+      engineRef.current?.startRun(saveRef.current.difficulty ?? 'easy', true);
+    } else if (completed.mode === 'tea_arrive') {
+      engineRef.current?.completeTeaShopArrivalCutscene();
+    } else if (completed.mode === 'tea_leave') {
+      engineRef.current?.beginLeg2AfterLeaveCutscene();
+    } else if (completed.mode === 'tea_spill_uturn') {
+      engineRef.current?.beginUTurnAfterSpillCutscene();
     }
   }, [activeCutscene]);
+
+  const handleSelectDifficulty = useCallback(
+    (difficulty: DifficultyId) => {
+      applySaveUpdate((prev) => ({ ...prev, difficulty }));
+      engineRef.current?.setDifficulty(difficulty);
+    },
+    [applySaveUpdate]
+  );
 
   const handleSelectChaiTier = useCallback((tier: ChaiTier) => {
     engineRef.current?.selectChaiTierAndReturn(tier);
@@ -282,6 +332,7 @@ export default function App() {
           onReplayIntro={handleReplayIntro}
           onOpenShop={() => setShopOpen(true)}
           onSelectCharacter={handleSelectCharacter}
+          onSelectDifficulty={handleSelectDifficulty}
           onToggleMute={handleToggleMute}
         />
       )}

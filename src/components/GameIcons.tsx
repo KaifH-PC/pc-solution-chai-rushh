@@ -54,19 +54,51 @@ export function SteamingTeaCupIcon({
 export function RupeeCoinIcon({ className = 'w-5 h-5' }: { className?: string }) {
   return (
     <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
-      <circle cx="14" cy="14" r="11.5" fill="#f5c542" stroke="#925c0b" strokeWidth="2" />
-      <circle cx="14" cy="14" r="8.5" stroke="#fef08a" strokeWidth="1.2" />
+      {/* Silver-steel outer ring (bimetallic ₹10/₹5 look) */}
+      <circle cx="14" cy="14" r="12" fill="#d9e0e8" stroke="#64748b" strokeWidth="1.6" />
+      {/* Gold brass inner disc */}
+      <circle cx="14" cy="14" r="8.8" fill="#f5c542" stroke="#925c0b" strokeWidth="1.2" />
+      <circle cx="14" cy="14" r="7.2" stroke="#fef08a" strokeWidth="0.9" strokeOpacity="0.85" />
       <text
         x="14"
-        y="18.2"
+        y="18.1"
         textAnchor="middle"
-        fill="#7c4706"
-        fontSize="12.5"
+        fill="#6b3b04"
+        fontSize="12"
         fontWeight="900"
         fontFamily="sans-serif"
       >
         ₹
       </text>
+    </svg>
+  );
+}
+
+export function TechCoinIcon({ className = 'w-5 h-5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+      {/* Outer gold-rimmed tech bezel */}
+      <circle cx="14" cy="14" r="12" fill="#0d2336" stroke="#f5c542" strokeWidth="1.8" />
+      <circle cx="14" cy="14" r="9.4" stroke="#22d3ee" strokeWidth="1.2" strokeOpacity="0.9" />
+      {/* Circuit pins */}
+      <path
+        d="M11 6.5v2M14 6v2.5M17 6.5v2M11 19.5v2M14 19.5V22M17 19.5v2M6.5 11h2M6 14h2.5M6.5 17h2M19.5 11h2M19.5 14H22M19.5 17h2"
+        stroke="#67e8f9"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+      />
+      {/* Glowing CPU microchip core */}
+      <rect
+        x="9.2"
+        y="9.2"
+        width="9.6"
+        height="9.6"
+        rx="2"
+        fill="#0891b2"
+        stroke="#fef08a"
+        strokeWidth="1.3"
+      />
+      <rect x="11.8" y="11.8" width="4.4" height="4.4" rx="0.8" fill="#fde047" />
     </svg>
   );
 }

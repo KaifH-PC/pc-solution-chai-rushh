@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDown, ArrowLeftRight, ArrowUp, Flame, Magnet, Pause, Shield, Volume2, VolumeX, Zap } from 'lucide-react';
 import { ABILITIES, CHARACTERS, GamePhase, PowerUpKind, RunStats, SaveData } from '../game/types';
-import { PortraitAvatar, RupeeCoinIcon, ShieldWardIcon, SteamingTeaCupIcon } from './GameIcons';
+import {
+  PortraitAvatar,
+  RupeeCoinIcon,
+  ShieldWardIcon,
+  SteamingTeaCupIcon,
+  TechCoinIcon,
+} from './GameIcons';
 
 interface GameHudProps {
   phase: GamePhase;
@@ -113,6 +119,22 @@ export const GameHud: React.FC<GameHudProps> = ({
   const chaiMoneyReady = stats.chaiMoneyReady;
   const isOverPar = stats.elapsedSec > stats.parTimeSec || stats.refillCount > 0;
 
+  const leg1NextTarget =
+    stats.leg1Rupees < stats.tierPrices.boss_only
+      ? stats.tierPrices.boss_only
+      : stats.leg1Rupees < stats.tierPrices.boss_and_me
+        ? stats.tierPrices.boss_and_me
+        : stats.tierPrices.vip_tray;
+
+  const leg1StatusLabel =
+    stats.leg1Rupees >= stats.tierPrices.vip_tray
+      ? '₹50 Full Tray Ready!'
+      : stats.leg1Rupees >= stats.tierPrices.boss_and_me
+        ? `Duo Ready! Aim ₹${stats.tierPrices.vip_tray} Tray`
+        : stats.leg1Rupees >= stats.tierPrices.boss_only
+          ? `Boss Chai Ready! Aim ₹${stats.tierPrices.boss_and_me}/₹${stats.tierPrices.vip_tray}`
+          : `Tapri: ₹${stats.tierPrices.boss_only} / ₹${stats.tierPrices.boss_and_me} / ₹${stats.tierPrices.vip_tray}`;
+
   const storedKind = stats.storedPowerUp;
   const activeKind = stats.activePowerUpKind;
   const abilityActive = stats.abilityActiveTimer > 0;
@@ -132,7 +154,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* TOP GROUP: Compact 3-zone HUD + Mobile strip docked together at top */}
       <div className="w-full max-w-6xl mx-auto">
         <div className="flex items-start justify-between gap-2 w-full">
-          {/* TOP-LEFT: Runner Portrait, Score + Multiplier & Shields */}
+          {/* TOP-LEFT: Runner Portrait, Score + Multiplier & Single-Hit Shields */}
           <div className="flex items-center gap-2.5 rounded-xl bg-[#18100b]/86 border border-amber-300/25 px-2.5 py-2">
             <PortraitAvatar
               profile={runnerProfile}
@@ -155,29 +177,33 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-1 mt-0.5">
-                {Array.from({ length: stats.maxShields }).map((_, idx) => (
-                  <ShieldWardIcon
-                    key={idx}
-                    active={idx < stats.shields}
-                    className="w-3.5 h-3.5"
-                  />
-                ))}
-                <span className="text-[11px] text-amber-200/80 ml-0.5 truncate max-w-[115px]">
-                  P{stats.streetPhase} · {stats.streetName.split(' ')[0]}
+                {stats.maxShields > 0 ? (
+                  Array.from({ length: stats.maxShields }).map((_, idx) => (
+                    <ShieldWardIcon
+                      key={idx}
+                      active={idx < stats.shields}
+                      className="w-3.5 h-3.5"
+                    />
+                  ))
+                ) : (
+                  <ShieldWardIcon active={false} className="w-3.5 h-3.5 opacity-60" />
+                )}
+                <span className="text-[11px] text-amber-200/85 ml-0.5 truncate max-w-[130px]">
+                  {stats.difficultyLabel} · {stats.sceneryName.split(' ')[0]}
                 </span>
               </div>
             </div>
           </div>
 
           {/* TOP-CENTER: Mission Leg Progress Strip + Par Timer + 3-Hit Tea Integrity Pips */}
-          <div className="hidden md:flex flex-col items-center gap-1 rounded-xl bg-[#18100b]/86 border border-amber-300/25 px-3.5 py-2 min-w-[285px]">
+          <div className="hidden md:flex flex-col items-center gap-1 rounded-xl bg-[#18100b]/86 border border-amber-300/25 px-3.5 py-2 min-w-[295px]">
             <div className="w-full flex items-center justify-between text-xs font-semibold">
-              <span className={isReturnLeg ? 'text-emerald-300' : 'text-amber-300'}>
+              <span className={isReturnLeg ? 'text-cyan-300' : 'text-amber-300'}>
                 {isReturnLeg
-                  ? 'Tea Shop → PC Solution'
+                  ? 'Sharma Tapri → PC Solution'
                   : stats.inCoinDashLoop
-                    ? 'Coin Dash Loop → Tea Shop'
-                    : 'PC Solution → Tea Shop'}
+                    ? 'Rupee Dash → Sharma Tapri'
+                    : 'PC Solution → Sharma Tapri'}
               </span>
               <span
                 className={`font-mono-num ${
@@ -191,7 +217,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             <div className="w-full h-2 rounded-full bg-white/15 overflow-hidden">
               <div
                 className={`h-full transition-all duration-150 ${
-                  isReturnLeg ? 'bg-emerald-400' : 'bg-amber-400'
+                  isReturnLeg ? 'bg-cyan-400' : 'bg-amber-400'
                 }`}
                 style={{ width: `${Math.round(stats.legProgress * 100)}%` }}
               />
@@ -203,12 +229,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                   className={
                     stats.customersPacified
                       ? 'text-emerald-300 font-semibold'
-                      : 'text-amber-200/90 font-medium'
+                      : 'text-cyan-200/90 font-medium'
                   }
                 >
                   {stats.customersPacified
-                    ? 'VIP Tray · Customers Pacified!'
-                    : 'Hot Chai Balance (3 hits = U-Turn)'}
+                    ? 'VIP Tray · Collect PC Tech Coins!'
+                    : 'Hot Chai Balance · Grab Tech Coins!'}
                 </span>
                 <div className="flex items-center gap-1">
                   {Array.from({ length: stats.maxTeaHits }).map((_, i) => (
@@ -221,46 +247,54 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="w-full flex items-center justify-between text-[11px] text-amber-100/75 pt-0.5">
+              <div className="w-full flex items-center justify-between text-[11px] text-amber-100/75 pt-0.5 gap-2">
                 <span>
                   {stats.teaTasteLabel} ({stats.teaTasteStars}★)
                 </span>
                 <span className={chaiMoneyReady ? 'text-emerald-300 font-bold' : ''}>
                   {stats.stumbleWarning
                     ? 'CUSTOMERS RIGHT BEHIND YOU!'
-                    : chaiMoneyReady
-                      ? 'Chai Money Ready! Go for 30/45!'
-                      : `Next Tier: ${stats.tierPrices.boss_only}c / ${stats.tierPrices.boss_and_me}c / ${stats.tierPrices.vip_tray}c`}
+                    : leg1StatusLabel}
                 </span>
               </div>
             )}
           </div>
 
-          {/* TOP-RIGHT: Live Coin Target + Tea Cups & Controls */}
+          {/* TOP-RIGHT: Dual-Currency Counter (Leg 1 Rupees vs Leg 2 PC Tech Coins) + Controls */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             <div
               className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 transition-colors ${
-                !isReturnLeg && chaiMoneyReady
-                  ? 'bg-emerald-950/92 border-emerald-400/80'
-                  : 'bg-[#18100b]/86 border-amber-300/25'
+                isReturnLeg
+                  ? 'bg-[#091a24]/90 border-cyan-400/65'
+                  : chaiMoneyReady
+                    ? 'bg-emerald-950/92 border-emerald-400/80'
+                    : 'bg-[#18100b]/86 border-amber-300/25'
               }`}
             >
-              <div className="flex items-center gap-1.5">
-                <RupeeCoinIcon className="w-4 h-4 sm:w-5 sm:h-5" />
-                {!isReturnLeg ? (
+              {isReturnLeg ? (
+                <div className="flex items-center gap-1.5">
+                  <TechCoinIcon className="w-4 h-4 sm:w-5 sm:h-5" />
+                  <span className="font-mono-num text-sm sm:text-base font-bold text-cyan-200 whitespace-nowrap">
+                    {stats.leg2TechCoins}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <RupeeCoinIcon className="w-4 h-4 sm:w-5 sm:h-5" />
                   <span
                     className={`font-mono-num text-sm sm:text-base font-bold whitespace-nowrap ${
-                      chaiMoneyReady ? 'text-emerald-300' : 'text-amber-200'
+                      stats.leg1Rupees >= stats.tierPrices.vip_tray
+                        ? 'text-yellow-300'
+                        : chaiMoneyReady
+                          ? 'text-emerald-300'
+                          : 'text-amber-200'
                     }`}
                   >
-                    {stats.coinsCollected} / {stats.chaiPrice}
+                    ₹{stats.leg1Rupees}
+                    <span className="text-[11px] opacity-75">/{leg1NextTarget}</span>
                   </span>
-                ) : (
-                  <span className="font-mono-num text-sm sm:text-base font-bold text-amber-200">
-                    {stats.coinsCollected}
-                  </span>
-                )}
-              </div>
+                </div>
+              )}
               <span className="text-amber-200/30">·</span>
               <div className="flex items-center gap-1">
                 <SteamingTeaCupIcon className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -295,8 +329,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         {/* MOBILE COMPACT MISSION STRIP */}
         <div className="md:hidden w-full max-w-sm mx-auto mt-1.5 rounded-lg bg-[#18100b]/86 border border-amber-300/25 px-3 py-1.5">
           <div className="flex items-center justify-between text-[11px] font-semibold mb-1">
-            <span className={isReturnLeg ? 'text-emerald-300' : 'text-amber-300'}>
-              {isReturnLeg ? '→ PC Solution' : '→ Sharma Chai Stall'}
+            <span className={isReturnLeg ? 'text-cyan-300' : 'text-amber-300'}>
+              {isReturnLeg ? '→ PC Solution · Tech Coins' : '→ Sharma Chai Tapri · ₹'}
             </span>
             {isReturnLeg ? (
               <div className="flex items-center gap-1">
@@ -320,7 +354,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
           <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
             <div
-              className={isReturnLeg ? 'h-full bg-emerald-400' : 'h-full bg-amber-400'}
+              className={isReturnLeg ? 'h-full bg-cyan-400' : 'h-full bg-amber-400'}
               style={{ width: `${Math.round(stats.legProgress * 100)}%` }}
             />
           </div>

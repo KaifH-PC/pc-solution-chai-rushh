@@ -12,7 +12,7 @@ import {
   SkinId,
 } from '../game/types';
 import { getGearUpgradeCost } from '../game/progression';
-import { PortraitAvatar, RupeeCoinIcon } from './GameIcons';
+import { PortraitAvatar, TechCoinIcon } from './GameIcons';
 
 type ShopTab = 'runners' | 'skins' | 'gear' | 'abilities';
 
@@ -48,14 +48,14 @@ export const ShopModal: React.FC<ShopModalProps> = ({
             <h2 className="font-display font-extrabold text-xl sm:text-2xl text-amber-300">
               PC Solution Outfitter
             </h2>
-            <p className="text-xs text-amber-100/70">
-              Upgrade sneakers, Chai-Board shields, skins &amp; abilities
+            <p className="text-xs text-cyan-200/80">
+              Spend PC Tech Coins earned on Leg 2 return sprints &amp; Boss Verdicts
             </p>
           </div>
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5 rounded-lg bg-[#291b12] border border-amber-400/40 px-3 py-1.5">
-              <RupeeCoinIcon className="w-4 h-4" />
-              <span className="font-mono-num text-sm font-bold text-amber-200">
+            <div className="flex items-center gap-1.5 rounded-lg bg-[#0d1f2d] border border-cyan-400/45 px-3 py-1.5">
+              <TechCoinIcon className="w-4 h-4" />
+              <span className="font-mono-num text-sm font-bold text-cyan-200">
                 {save.coins.toLocaleString()}
               </span>
             </div>
@@ -179,7 +179,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       </>
                     ) : (
                       <>
-                        <RupeeCoinIcon className="w-4 h-4" />
+                        <TechCoinIcon className="w-4 h-4" />
                         <span className="font-mono-num">{cost}</span>
                       </>
                     )}
@@ -245,7 +245,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                       ) : (
                         <>
                           {!canAfford && <Lock className="w-3.5 h-3.5" />}
-                          <RupeeCoinIcon className="w-4 h-4" />
+                          <TechCoinIcon className="w-4 h-4" />
                           <span className="font-mono-num">{skin.cost}</span>
                         </>
                       )}
@@ -307,7 +307,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
                     ) : (
                       <>
                         {!canAfford && <Lock className="w-3.5 h-3.5" />}
-                        <RupeeCoinIcon className="w-4 h-4" />
+                        <TechCoinIcon className="w-4 h-4" />
                         <span className="font-mono-num">{ability.cost}</span>
                       </>
                     )}

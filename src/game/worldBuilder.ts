@@ -22,6 +22,9 @@ export interface BazaarTexturePack {
   teaShopSign: THREE.CanvasTexture;
   khataBookMap: THREE.CanvasTexture;
   coinMap: THREE.CanvasTexture;
+  rupee5Map: THREE.CanvasTexture;
+  rupee10Map: THREE.CanvasTexture;
+  techCoinMap: THREE.CanvasTexture;
 }
 
 // Shared reusable low-overhead geometries & materials for smooth mobile performance
@@ -127,20 +130,25 @@ export function createGoldenSkyDome(): THREE.Mesh {
   return dome;
 }
 
-/** Updates the procedural golden sky dome colors cleanly when switching street phases */
+/** Updates the procedural sky dome colors & sun angle cleanly for Easy / Medium / Hard sceneries */
 export function updateSkyDomeTheme(
   dome: THREE.Mesh,
   topHex: number,
-  horizonHex: number
+  horizonHex: number,
+  midHex?: number,
+  sunDir?: [number, number, number]
 ): void {
   const mat = dome.material as THREE.ShaderMaterial;
   if (!mat.uniforms) return;
   const top = new THREE.Color(topHex);
   const horizon = new THREE.Color(horizonHex);
-  const mid = top.clone().lerp(horizon, 0.56);
+  const mid = midHex !== undefined ? new THREE.Color(midHex) : top.clone().lerp(horizon, 0.56);
   mat.uniforms.uTopColor.value.copy(top);
   mat.uniforms.uMidColor.value.copy(mid);
   mat.uniforms.uHorizonColor.value.copy(horizon);
+  if (sunDir) {
+    mat.uniforms.uSunDir.value.set(sunDir[0], sunDir[1], sunDir[2]).normalize();
+  }
 }
 
 /**
@@ -504,7 +512,12 @@ export function createPCSolutionLandmark(
   return { group, workDesk };
 }
 
-/** Vibrant 3D Roadside Tea Shop Stall ("SHARMA CHAI STALL") with Tea Uncle & red Udhaar Khata book */
+/**
+ * Authentic Indian Roadside Tea Tapri ("SHARMA CHAI TAPRI — ₹10 CHAI"):
+ * Ribbed corrugated tin awning, warm hanging yellow tungsten bulb + point light,
+ * steaming aluminum tea boiler over glowing burner, glass biscuit jars, colorful hanging snack packets,
+ * lined-up clay kulhads & cutting tea glasses, red Udhaar Khata book, Tea Uncle, and roadside wooden bench.
+ */
 export function createTeaShopLandmark(
   teaShopSign: THREE.CanvasTexture,
   khataBookMap: THREE.CanvasTexture
@@ -515,138 +528,276 @@ export function createTeaShopLandmark(
 } {
   const group = new THREE.Group();
 
+  // Raised concrete roadside slab
   const base = new THREE.Mesh(
-    new THREE.BoxGeometry(8.6, 0.26, 4.4),
-    new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.82 })
+    new THREE.BoxGeometry(9.0, 0.26, 4.8),
+    new THREE.MeshStandardMaterial({ color: 0x6e5947, roughness: 0.88 })
   );
   base.position.set(0, 0.13, 0);
   base.receiveShadow = true;
   group.add(base);
 
+  // Classic teal-and-wood Indian roadside tapri counter
   const counter = new THREE.Mesh(
-    new THREE.BoxGeometry(6.8, 1.18, 1.25),
-    new THREE.MeshStandardMaterial({ color: 0x9c4a1a, roughness: 0.72 })
+    new THREE.BoxGeometry(6.9, 1.18, 1.32),
+    new THREE.MeshStandardMaterial({ color: 0x165b63, roughness: 0.72 })
   );
-  counter.position.set(0, 0.85, 1.2);
+  counter.position.set(0, 0.85, 1.18);
   counter.castShadow = true;
   counter.receiveShadow = true;
   group.add(counter);
 
+  // Wooden slatted trim across counter front
+  const trimWoodMat = new THREE.MeshStandardMaterial({ color: 0x8b4c24, roughness: 0.75 });
+  for (let i = 0; i < 6; i++) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.12, 0.06), trimWoodMat);
+    slat.position.set(-2.9 + i * 1.16, 0.85, 1.85);
+    group.add(slat);
+  }
+
+  // Brushed stainless-steel counter top
   const counterTop = new THREE.Mesh(
-    new THREE.BoxGeometry(7.0, 0.1, 1.4),
-    new THREE.MeshStandardMaterial({ color: 0xe6ccb2, roughness: 0.45 })
+    new THREE.BoxGeometry(7.1, 0.09, 1.48),
+    new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.65, roughness: 0.34 })
   );
-  counterTop.position.set(0, 1.48, 1.2);
+  counterTop.position.set(0, 1.48, 1.18);
   counterTop.receiveShadow = true;
   group.add(counterTop);
 
-  // Classic Red Udhaar Khata Ledger Book resting right on the counter!
+  // Classic Red Udhaar Khata Ledger Book resting right on the counter
   const khataBook = new THREE.Mesh(
     new THREE.BoxGeometry(0.62, 0.08, 0.74),
     new THREE.MeshStandardMaterial({ map: khataBookMap, roughness: 0.55 })
   );
-  khataBook.position.set(0.35, 1.57, 1.38);
+  khataBook.position.set(0.32, 1.56, 1.42);
   khataBook.rotation.y = -0.18;
   group.add(khataBook);
 
+  // Weathered ochre back wall with wooden shelf
   const backWall = new THREE.Mesh(
-    new THREE.BoxGeometry(8.2, 4.2, 0.35),
-    new THREE.MeshStandardMaterial({ color: 0xf4d58d, roughness: 0.85 })
+    new THREE.BoxGeometry(8.4, 4.2, 0.35),
+    new THREE.MeshStandardMaterial({ color: 0xe6bf7a, roughness: 0.86 })
   );
-  backWall.position.set(0, 2.3, -1.6);
+  backWall.position.set(0, 2.3, -1.65);
   backWall.castShadow = true;
   backWall.receiveShadow = true;
   group.add(backWall);
 
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x4a3520, roughness: 0.65 });
+  // Back wall wooden spice/jar shelf
+  const backShelf = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.12, 0.42), trimWoodMat);
+  backShelf.position.set(0, 2.45, -1.28);
+  group.add(backShelf);
+
+  // Galvanized steel support pipes
+  const poleMat = new THREE.MeshStandardMaterial({
+    color: 0x475569,
+    metalness: 0.6,
+    roughness: 0.45,
+  });
   for (const [px, pz] of [
-    [-3.8, 1.85],
-    [3.8, 1.85],
-    [-3.8, -1.55],
-    [3.8, -1.55],
+    [-3.95, 1.9],
+    [3.95, 1.9],
+    [-3.95, -1.55],
+    [3.95, -1.55],
   ]) {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 4.2, 10), poleMat);
-    pole.position.set(px, 2.2, pz);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 4.3, 10), poleMat);
+    pole.position.set(px, 2.25, pz);
     pole.castShadow = true;
     group.add(pole);
   }
 
-  for (let i = 0; i < 8; i++) {
-    const stripe = new THREE.Mesh(
-      new THREE.BoxGeometry(1.06, 0.14, 4.2),
-      new THREE.MeshStandardMaterial({
-        color: i % 2 === 0 ? 0xd9381e : 0xf7b733,
-        roughness: 0.7,
-      })
-    );
-    stripe.position.set(-3.72 + i * 1.06, 4.25, 0.15);
-    stripe.rotation.x = 0.12;
-    stripe.castShadow = true;
-    group.add(stripe);
+  // Ribbed Corrugated Tin Awning Roof
+  const tinMatA = new THREE.MeshStandardMaterial({
+    color: 0x8a9aa8,
+    metalness: 0.58,
+    roughness: 0.48,
+  });
+  const tinMatB = new THREE.MeshStandardMaterial({
+    color: 0x6b7c8a,
+    metalness: 0.52,
+    roughness: 0.54,
+  });
+  const tinRustMat = new THREE.MeshStandardMaterial({
+    color: 0x8f5634,
+    metalness: 0.35,
+    roughness: 0.68,
+  });
+  for (let i = 0; i < 16; i++) {
+    const mat = i % 5 === 0 ? tinRustMat : i % 2 === 0 ? tinMatA : tinMatB;
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.08 + (i % 2) * 0.04, 4.65), mat);
+    rib.position.set(-4.2 + i * 0.56, 4.35, 0.25);
+    rib.rotation.x = 0.14;
+    rib.castShadow = true;
+    rib.receiveShadow = true;
+    group.add(rib);
   }
 
+  // Vibrant painted "SHARMA CHAI TAPRI — ₹10 CHAI" signboard above awning
   const sign = new THREE.Mesh(
-    new THREE.BoxGeometry(7.4, 1.55, 0.24),
+    new THREE.BoxGeometry(7.8, 1.72, 0.24),
     new THREE.MeshStandardMaterial({
       map: teaShopSign,
-      emissive: 0xffffff,
+      emissive: 0xfff2cc,
       emissiveMap: teaShopSign,
-      emissiveIntensity: 0.24,
-      roughness: 0.35,
+      emissiveIntensity: 0.18,
+      roughness: 0.4,
     })
   );
-  sign.position.set(0, 5.15, 1.9);
+  sign.position.set(0, 5.28, 1.98);
   sign.castShadow = true;
   group.add(sign);
 
-  const burner = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.45, 0.5, 0.24, 16),
-    new THREE.MeshStandardMaterial({ color: 0x262930, roughness: 0.5, metalness: 0.6 })
+  // Warm Hanging Yellow Tungsten Bulb on Black Cord + cozy PointLight!
+  const wire = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.015, 0.015, 1.05, 6),
+    new THREE.MeshBasicMaterial({ color: 0x111111 })
   );
-  burner.position.set(-1.3, 1.65, 1.2);
+  wire.position.set(-0.35, 3.75, 1.48);
+  group.add(wire);
+
+  const bulbCap = new THREE.Mesh(
+    new THREE.ConeGeometry(0.16, 0.14, 12),
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.5, roughness: 0.4 })
+  );
+  bulbCap.position.set(-0.35, 3.24, 1.48);
+  group.add(bulbCap);
+
+  const tungstenBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.11, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0xffe57f })
+  );
+  tungstenBulb.position.set(-0.35, 3.12, 1.48);
+  group.add(tungstenBulb);
+
+  const tapriLight = new THREE.PointLight(0xffc966, 3.4, 12, 1.4);
+  tapriLight.position.set(-0.35, 3.0, 1.55);
+  group.add(tapriLight);
+
+  // Hanging Colorful Snack Packet Strips (chips & namkeen garlands along front beam!)
+  const packetColors = [0xef4444, 0xfacc15, 0x22c55e, 0x3b82f6, 0xf97316, 0xec4899];
+  for (const sx of [-3.35, -2.8, 2.85, 3.4]) {
+    for (let p = 0; p < 4; p++) {
+      const pkt = new THREE.Mesh(
+        new THREE.BoxGeometry(0.28, 0.34, 0.09),
+        new THREE.MeshStandardMaterial({
+          color: packetColors[(Math.abs(Math.round(sx * 2)) + p) % packetColors.length],
+          roughness: 0.32,
+          metalness: 0.18,
+        })
+      );
+      pkt.position.set(sx, 3.65 - p * 0.38, 1.94);
+      pkt.rotation.y = (p % 2 === 0 ? 1 : -1) * 0.12;
+      pkt.castShadow = true;
+      group.add(pkt);
+    }
+  }
+
+  // Glowing Stove Burner + Steaming Brushed Aluminum Tea Kettle / Boiler!
+  const burner = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.46, 0.52, 0.24, 16),
+    new THREE.MeshStandardMaterial({ color: 0x262930, roughness: 0.5, metalness: 0.65 })
+  );
+  burner.position.set(-1.55, 1.65, 1.18);
   group.add(burner);
 
-  const kettle = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.36, 0.44, 0.58, 18),
-    new THREE.MeshStandardMaterial({ color: 0xd99b26, metalness: 0.85, roughness: 0.2 })
+  const flameRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.32, 0.04, 8, 16),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
   );
-  kettle.position.set(-1.3, 2.02, 1.2);
+  flameRing.rotation.x = Math.PI / 2;
+  flameRing.position.set(-1.55, 1.78, 1.18);
+  group.add(flameRing);
+
+  const aluminumMat = new THREE.MeshStandardMaterial({
+    color: 0xd8dee6,
+    metalness: 0.86,
+    roughness: 0.22,
+  });
+  const kettle = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.4, 0.62, 18), aluminumMat);
+  kettle.position.set(-1.55, 2.1, 1.18);
+  kettle.castShadow = true;
   group.add(kettle);
 
-  const spout = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.05, 0.08, 0.38, 10),
-    new THREE.MeshStandardMaterial({ color: 0xd99b26, metalness: 0.85, roughness: 0.2 })
-  );
-  spout.position.set(-0.92, 2.08, 1.2);
-  spout.rotation.z = -0.85;
+  const kettleLid = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.05, 18), aluminumMat);
+  kettleLid.position.set(-1.55, 2.42, 1.18);
+  group.add(kettleLid);
+
+  const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.42, 10), aluminumMat);
+  spout.position.set(-1.08, 2.15, 1.18);
+  spout.rotation.z = -0.82;
   group.add(spout);
 
   const kettleSteam: THREE.Mesh[] = [];
   const steamMat = new THREE.MeshBasicMaterial({
     color: 0xfff8e7,
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.68,
     depthWrite: false,
   });
-  for (let i = 0; i < 4; i++) {
-    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.14 + i * 0.04, 10, 10), steamMat);
-    puff.position.set(-1.3, 2.5 + i * 0.36, 1.2);
+  for (let i = 0; i < 5; i++) {
+    const puff = new THREE.Mesh(new THREE.SphereGeometry(0.14 + i * 0.045, 10, 10), steamMat);
+    puff.position.set(-1.55, 2.55 + i * 0.34, 1.18);
     group.add(puff);
     kettleSteam.push(puff);
   }
 
+  // Clear Glass Biscuit Jars with golden biscuits inside + red screw lids!
+  const glassJarMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
+    roughness: 0.1,
+    metalness: 0.15,
+    transparent: true,
+    opacity: 0.42,
+  });
+  const lidMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+  const biscuitMat = new THREE.MeshStandardMaterial({ color: 0xd9923b, roughness: 0.78 });
+  for (const [jx, jr] of [
+    [-0.45, 0.24],
+    [2.55, 0.22],
+  ]) {
+    const jar = new THREE.Mesh(new THREE.CylinderGeometry(jr, jr, 0.56, 14), glassJarMat);
+    jar.position.set(jx, 1.81, 1.12);
+    group.add(jar);
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(jr * 0.88, jr * 0.88, 0.08, 14), lidMat);
+    lid.position.set(jx, 2.12, 1.12);
+    group.add(lid);
+    for (let b = 0; b < 4; b++) {
+      const bisc = new THREE.Mesh(
+        new THREE.CylinderGeometry(jr * 0.68, jr * 0.68, 0.07, 10),
+        biscuitMat
+      );
+      bisc.position.set(jx + (b % 2 === 0 ? 0.02 : -0.02), 1.6 + b * 0.1, 1.12);
+      group.add(bisc);
+    }
+  }
+
+  // Pyramid of terracotta clay kulhads + cutting-chai glass rack on the counter
   const clayMat = new THREE.MeshStandardMaterial({ color: 0xc26334, roughness: 0.72 });
   for (let row = 0; row < 3; row++) {
     for (let col = 0; col < 4 - row; col++) {
       const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.2, 12), clayMat);
-      cup.position.set(1.25 + col * 0.26 + row * 0.13, 1.63 + row * 0.2, 1.25);
+      cup.position.set(1.15 + col * 0.25 + row * 0.125, 1.62 + row * 0.2, 1.28);
       group.add(cup);
     }
   }
 
-  // Tea Uncle behind the counter
+  // Cutting-chai glasses lined up on steel rack
+  const cutGlassMat = new THREE.MeshStandardMaterial({
+    color: 0xe69f47,
+    roughness: 0.15,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.85,
+  });
+  for (let g = 0; g < 4; g++) {
+    const cutGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.065, 0.22, 10), cutGlassMat);
+    cutGlass.position.set(1.05 + g * 0.22, 1.64, 0.88);
+    group.add(cutGlass);
+  }
+
+  // Friendly Tea Uncle behind the counter
   const vendor = new THREE.Group();
-  vendor.position.set(0.1, 0.26, -0.1);
+  vendor.position.set(0.1, 0.26, -0.15);
   const vTorso = new THREE.Mesh(
     new THREE.BoxGeometry(0.58, 0.75, 0.34),
     new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.7 })
@@ -667,6 +818,23 @@ export function createTeaShopLandmark(
   vendorHead.add(turban);
   vendor.add(vTorso, vendorHead);
   group.add(vendor);
+
+  // Classic Wooden Roadside Tea Bench outside on the right side of the tapri!
+  const benchGroup = new THREE.Group();
+  benchGroup.position.set(3.25, 0, 2.75);
+  benchGroup.rotation.y = -0.25;
+  const benchPlank = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 0.62), trimWoodMat);
+  benchPlank.position.y = 0.56;
+  benchPlank.castShadow = true;
+  benchPlank.receiveShadow = true;
+  benchGroup.add(benchPlank);
+  for (const bx of [-0.82, 0.82]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.56, 0.52), trimWoodMat);
+    leg.position.set(bx, 0.28, 0);
+    leg.castShadow = true;
+    benchGroup.add(leg);
+  }
+  group.add(benchGroup);
 
   return { group, kettleSteam, vendorHead };
 }
@@ -897,26 +1065,73 @@ export function createPowerUpMesh(kind: PowerUpKind): THREE.Group {
   return group;
 }
 
-/** Coin pickup with gleaming gold bevel and Rupee emblem */
-export function createCoinMesh(coinMap: THREE.CanvasTexture): THREE.Mesh {
-  const geo = new THREE.CylinderGeometry(0.4, 0.4, 0.11, 18);
+/** Bimetallic Indian Rupee Coin (₹5 or larger glowing ₹10) for Leg 1 Tea Shop budget */
+export function createRupeeCoinMesh(coinMap: THREE.CanvasTexture, isTen = false): THREE.Group {
+  const group = new THREE.Group();
+  const radius = isTen ? 0.48 : 0.41;
+  const geo = new THREE.CylinderGeometry(radius, radius, 0.11, 20);
+  geo.rotateZ(Math.PI / 2);
+  geo.rotateY(Math.PI / 2);
+  const edgeMat = new THREE.MeshStandardMaterial({
+    color: isTen ? 0xf8fafc : 0xe2e8f0,
+    metalness: 0.88,
+    roughness: 0.2,
+    emissive: isTen ? 0xb45309 : 0x475569,
+    emissiveIntensity: isTen ? 0.35 : 0.16,
+  });
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: coinMap,
+    metalness: 0.68,
+    roughness: 0.22,
+    emissive: isTen ? 0x92400e : 0x6b4508,
+    emissiveIntensity: isTen ? 0.38 : 0.22,
+  });
+  const disc = new THREE.Mesh(geo, [edgeMat, faceMat, faceMat]);
+  group.add(disc);
+
+  if (isTen) {
+    const glintRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.56, 0.032, 8, 22),
+      new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.72 })
+    );
+    group.add(glintRing);
+  }
+  return group;
+}
+
+/** Glowing Cyan-and-Gold PC Tech Coin token (Leg 2 Shop & Gear currency!) */
+export function createTechCoinMesh(techCoinMap: THREE.CanvasTexture): THREE.Group {
+  const group = new THREE.Group();
+  const geo = new THREE.CylinderGeometry(0.44, 0.44, 0.12, 8);
   geo.rotateZ(Math.PI / 2);
   geo.rotateY(Math.PI / 2);
   const edgeMat = new THREE.MeshStandardMaterial({
     color: 0xf5c842,
     metalness: 0.85,
-    roughness: 0.22,
-    emissive: 0x704808,
-    emissiveIntensity: 0.35,
+    roughness: 0.2,
+    emissive: 0x0891b2,
+    emissiveIntensity: 0.48,
   });
   const faceMat = new THREE.MeshStandardMaterial({
-    map: coinMap,
-    metalness: 0.65,
-    roughness: 0.25,
-    emissive: 0x6b4508,
-    emissiveIntensity: 0.28,
+    map: techCoinMap,
+    metalness: 0.55,
+    roughness: 0.22,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 0.42,
   });
-  return new THREE.Mesh(geo, [edgeMat, faceMat, faceMat]);
+  group.add(new THREE.Mesh(geo, [edgeMat, faceMat, faceMat]));
+
+  const cyanAura = new THREE.Mesh(
+    new THREE.TorusGeometry(0.54, 0.035, 8, 24),
+    new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.78 })
+  );
+  group.add(cyanAura);
+  return group;
+}
+
+/** Legacy alias */
+export function createCoinMesh(coinMap: THREE.CanvasTexture): THREE.Group {
+  return createRupeeCoinMesh(coinMap, false);
 }
 
 function makeBazaarWorker(shirtColor: number): THREE.Group {
@@ -950,13 +1165,13 @@ function makeBazaarWorker(shirtColor: number): THREE.Group {
 }
 
 /**
- * Builds all 10 Authentic Indian Computer-Market Street Obstacles with soft grounded contact shadows
- * and shadow-casting geometry.
+ * Builds all 11 Authentic Indian Computer-Market Street Obstacles with soft grounded contact shadows,
+ * shadow-casting geometry, and toggleable glowing brake lights for moving traffic vehicles.
  */
 export function createObstacleMesh(
   kind: ObstacleKind,
   textures: BazaarTexturePack
-): { mesh: THREE.Group; halfDepth: number; isMovingVehicle: boolean } {
+): { mesh: THREE.Group; halfDepth: number; isMovingVehicle: boolean; brakeLights?: THREE.Group } {
   const group = new THREE.Group();
 
   // 1. JUMPABLE LOW: Tangled Blue CAT6 LAN Cables & Power Extension Board
@@ -1357,7 +1572,20 @@ export function createObstacleMesh(
       group.add(rw);
     }
 
-    return { mesh: group, halfDepth: 1.38, isMovingVehicle: true };
+    // Toggleable red brake-light / hazard flashers when braking behind an obstacle!
+    const brakeLights = new THREE.Group();
+    const brakeMat = new THREE.MeshBasicMaterial({ color: 0xff2b2b });
+    for (const bx of [-0.58, 0.58]) {
+      const frontHazard = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.08), brakeMat);
+      frontHazard.position.set(bx, 0.72, 1.52);
+      const rearBrake = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.18, 0.08), brakeMat);
+      rearBrake.position.set(bx, 0.82, -1.23);
+      brakeLights.add(frontHazard, rearBrake);
+    }
+    brakeLights.visible = false;
+    group.add(brakeLights);
+
+    return { mesh: group, halfDepth: 1.38, isMovingVehicle: true, brakeLights };
   }
 
   // 9. MOVING VEHICLE: Delivery Scooter Loaded High with Stacked PC CPU Cabinets
@@ -1431,10 +1659,103 @@ export function createObstacleMesh(
       group.add(led);
     }
 
-    return { mesh: group, halfDepth: 1.25, isMovingVehicle: true };
+    const brakeLights = new THREE.Group();
+    const brakeMat = new THREE.MeshBasicMaterial({ color: 0xff2b2b });
+    for (const bx of [-0.26, 0.26]) {
+      const bl = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.08), brakeMat);
+      bl.position.set(bx, 0.85, 0.99);
+      brakeLights.add(bl);
+    }
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 0.08), brakeMat);
+    tail.position.set(0, 0.62, -1.0);
+    brakeLights.add(tail);
+    brakeLights.visible = false;
+    group.add(brakeLights);
+
+    return { mesh: group, halfDepth: 1.25, isMovingVehicle: true, brakeLights };
   }
 
-  // 10. LANE-BLOCKING HAZARD: Annoying Walk-in Customer Holding Up Broken Laptop
+  // 10. MOVING VEHICLE: Oncoming Indian Compact Hatchback / City Cab
+  if (kind === 'compact_car') {
+    group.add(createContactShadowDisc(textures.contactShadowMap, 2.35, 3.85, 0.74));
+    const paintPalette = [0xf8fafc, 0x2563eb, 0xe11d48, 0xf59e0b, 0x0d9488];
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: paintPalette[Math.floor(Math.random() * paintPalette.length)],
+      roughness: 0.28,
+      metalness: 0.42,
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.14,
+      metalness: 0.65,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.78 });
+
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.68, 3.25), bodyMat);
+    chassis.position.set(0, 0.66, 0);
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    group.add(chassis);
+
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.66, 1.82), bodyMat);
+    cabin.position.set(0, 1.28, -0.18);
+    cabin.castShadow = true;
+    group.add(cabin);
+
+    const frontGlass = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.52, 0.08), glassMat);
+    frontGlass.position.set(0, 1.28, 0.75);
+    frontGlass.rotation.x = -0.22;
+    group.add(frontGlass);
+
+    const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.44, 1.48), glassMat);
+    sideGlass.position.set(0, 1.28, -0.18);
+    group.add(sideGlass);
+
+    const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.24, 0.2), trimMat);
+    bumper.position.set(0, 0.44, 1.62);
+    group.add(bumper);
+
+    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xfff8c2 });
+    for (const hx of [-0.62, 0.62]) {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.18, 0.08), headlightMat);
+      hl.position.set(hx, 0.74, 1.63);
+      group.add(hl);
+    }
+
+    // Taxi / luggage roof rail
+    const roofRack = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.08, 1.12), trimMat);
+    roofRack.position.set(0, 1.65, -0.22);
+    group.add(roofRack);
+
+    for (const [wx, wz] of [
+      [-0.88, 1.05],
+      [0.88, 1.05],
+      [-0.88, -1.02],
+      [0.88, -1.02],
+    ]) {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12), trimMat);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.set(wx, 0.32, wz);
+      group.add(wheel);
+    }
+
+    // Bright toggleable red brake lights & front hazard flashers
+    const brakeLights = new THREE.Group();
+    const brakeMat = new THREE.MeshBasicMaterial({ color: 0xff2020 });
+    for (const bx of [-0.66, 0.66]) {
+      const frontHazard = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, 0.09), brakeMat);
+      frontHazard.position.set(bx, 0.56, 1.65);
+      const rearBrake = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.2, 0.09), brakeMat);
+      rearBrake.position.set(bx, 0.76, -1.64);
+      brakeLights.add(frontHazard, rearBrake);
+    }
+    brakeLights.visible = false;
+    group.add(brakeLights);
+
+    return { mesh: group, halfDepth: 1.72, isMovingVehicle: true, brakeLights };
+  }
+
+  // 11. LANE-BLOCKING HAZARD: Annoying Walk-in Customer Holding Up Broken Laptop
   const shirtColors = [0xec4899, 0x06b6d4, 0x84cc16, 0xf97316, 0x8b5cf6];
   const shirtMat = new THREE.MeshStandardMaterial({
     color: shirtColors[Math.floor(Math.random() * shirtColors.length)],

@@ -5,6 +5,10 @@ import {
   CHARACTERS,
   CharacterId,
   ChaiTier,
+  CurrencyKind,
+  DIFFICULTY_LIST,
+  DifficultyConfig,
+  DifficultyId,
   GEARS,
   GearId,
   ObstacleKind,
@@ -25,8 +29,17 @@ const LEGACY_STORAGE_KEY = 'chai_rush_save_v1';
 
 export const LANE_WIDTH = 2.65;
 export const LANE_X: readonly [number, number, number] = [-LANE_WIDTH, 0, LANE_WIDTH];
+export const SEGMENT_LENGTH = 18;
+export const MIN_LANE_CLEARANCE = 19;
+export const VEHICLE_FORWARD_CLEARANCE = 38;
 export const MAX_TEA_HITS = 3;
 export const UDHAAR_PENALTY_SEC = 12;
+
+export const CHAI_TIER_PRICES = {
+  boss_only: 10,
+  boss_and_me: 20,
+  vip_tray: 50,
+} as const;
 
 export const JUMPABLE_OBSTACLES: readonly ObstacleKind[] = [
   'cat6_cables',
@@ -41,11 +54,53 @@ export const SLIDEABLE_OBSTACLES: readonly ObstacleKind[] = [
   'monitor_carriers',
 ];
 
+export const MOVING_VEHICLE_OBSTACLES: readonly ObstacleKind[] = [
+  'rickshaw',
+  'cpu_scooter',
+  'compact_car',
+];
+
 export const LANE_BLOCKER_OBSTACLES: readonly ObstacleKind[] = [
   'rickshaw',
   'cpu_scooter',
+  'compact_car',
   'customer_blocker',
 ];
+
+/**
+ * Heavy solid impacts (oncoming vehicles and solid lane barriers) cause an
+ * immediate comical wipeout on Leg 1 if unshielded, and heavier tea spills on Leg 2.
+ */
+export const HEAVY_IMPACT_OBSTACLES: readonly ObstacleKind[] = [
+  'rickshaw',
+  'cpu_scooter',
+  'compact_car',
+  'customer_blocker',
+];
+
+export function isMovingVehicle(kind: ObstacleKind): boolean {
+  return MOVING_VEHICLE_OBSTACLES.includes(kind);
+}
+
+export function isHeavyImpactObstacle(kind: ObstacleKind): boolean {
+  return HEAVY_IMPACT_OBSTACLES.includes(kind);
+}
+
+export function getDifficultyConfig(id: DifficultyId): DifficultyConfig {
+  return DIFFICULTY_LIST.find((d) => d.id === id) ?? DIFFICULTY_LIST[0];
+}
+
+export function getNextDifficulty(id: DifficultyId): DifficultyId {
+  if (id === 'easy') return 'medium';
+  if (id === 'medium') return 'hard';
+  return 'hard';
+}
+
+export function getDifficultyPhaseNumber(id: DifficultyId): number {
+  if (id === 'easy') return 1;
+  if (id === 'medium') return 2;
+  return 3;
+}
 
 export function createDefaultSaveData(): SaveData {
   return {
@@ -54,6 +109,7 @@ export function createDefaultSaveData(): SaveData {
     bestDistance: 0,
     highestPhase: 1,
     totalTeaCups: 0,
+    difficulty: 'easy',
     selectedCharacter: 'neon_smile',
     equippedSkin: 'led_classic',
     unlockedSkins: ['led_classic', 'peach_chill'],
@@ -84,6 +140,13 @@ export function loadSaveData(): SaveData {
     const validChar = CHARACTERS.some((c) => c.id === parsed.selectedCharacter)
       ? (parsed.selectedCharacter as CharacterId)
       : fallback.selectedCharacter;
+    const validDifficulty: DifficultyId =
+      parsed.difficulty === 'easy' ||
+      parsed.difficulty === 'medium' ||
+      parsed.difficulty === 'hard'
+        ? parsed.difficulty
+        : fallback.difficulty;
+
     const unlockedSkins: SkinId[] = Array.isArray(parsed.unlockedSkins)
       ? Array.from(
           new Set<SkinId>([
@@ -130,6 +193,7 @@ export function loadSaveData(): SaveData {
           : 0;
 
     return {
+      // Preserve existing saved balance seamlessly as PC Tech Coins
       coins:
         typeof parsed.coins === 'number' && Number.isFinite(parsed.coins)
           ? Math.max(0, Math.floor(parsed.coins))
@@ -147,6 +211,7 @@ export function loadSaveData(): SaveData {
           ? Math.max(1, Math.floor(parsed.highestPhase))
           : 1,
       totalTeaCups: Number.isFinite(rawTea) ? Math.max(0, Math.floor(rawTea)) : 0,
+      difficulty: validDifficulty,
       selectedCharacter: validChar,
       equippedSkin,
       unlockedSkins,
@@ -186,8 +251,12 @@ export interface GearStats {
   jumpVelocity: number;
   teaRushDuration: number;
   teaScoreBonus: number;
-  magnetRadius: number;
+  /** Pull radius ONLY when Coin Magnet power-up/ability is actively running */
+  activeMagnetRadius: number;
+  /** Extra duration (seconds) added to active Coin Magnet power-up/ability */
+  activeMagnetDurationBonus: number;
   coinPointValue: number;
+  /** Single-hit shields granted at run start (Level 1 = 0, Lv 2-3 = 1, Lv 4-5 = 2) */
   startingShields: number;
 }
 
@@ -202,9 +271,10 @@ export function computeGearStats(gearLevels: Record<GearId, number>): GearStats 
     jumpVelocity: 14.5 + (sneakers - 1) * 0.45,
     teaRushDuration: 4.5 + (flask - 1) * 1.1,
     teaScoreBonus: 1 + (flask - 1) * 0.25,
-    magnetRadius: 2.0 + (magnet - 1) * 0.95,
+    activeMagnetRadius: 8.5 + (magnet - 1) * 1.15,
+    activeMagnetDurationBonus: (magnet - 1) * 1.2,
     coinPointValue: 15 + (magnet - 1) * 5,
-    startingShields: ward,
+    startingShields: ward >= 4 ? 2 : ward >= 2 ? 1 : 0,
   };
 }
 
@@ -314,7 +384,30 @@ export function selectCharacterLikeness(save: SaveData, charId: CharacterId): Sa
   };
 }
 
-export function getStreetPhase(phaseNumber: number): StreetPhase {
+export function getStreetPhase(phaseNumber: number, difficulty?: DifficultyId): StreetPhase {
+  if (difficulty) {
+    const cfg = getDifficultyConfig(difficulty);
+    const phaseIdx = getDifficultyPhaseNumber(difficulty);
+    const base = STREET_PHASES[phaseIdx - 1] ?? STREET_PHASES[0];
+    return {
+      ...base,
+      phase: phaseIdx,
+      name: cfg.sceneryName,
+      subtitle: cfg.subtitle,
+      legDistance: cfg.legDistance,
+      chaiPrice: CHAI_TIER_PRICES.boss_only,
+      parTimeSec: cfg.parTimeSec,
+      baseSpeed: cfg.baseSpeed,
+      trafficSpeed: cfg.trafficSpeed,
+      skyTop: cfg.skyTop,
+      fogColor: cfg.fogColor,
+      fogDensity: cfg.fogDensity,
+      sunColor: cfg.sunColor,
+      sunIntensity: cfg.sunIntensity,
+      hemiSky: cfg.hemiSky,
+      hemiGround: cfg.hemiGround,
+    };
+  }
   const clamped = Math.max(1, Math.floor(phaseNumber));
   if (clamped <= STREET_PHASES.length) {
     return STREET_PHASES[clamped - 1];
@@ -324,24 +417,30 @@ export function getStreetPhase(phaseNumber: number): StreetPhase {
   return {
     ...base,
     phase: clamped,
-    name: `Grand Bazaar Wave ${clamped}`,
-    legDistance: base.legDistance + extra * 150,
-    chaiPrice: base.chaiPrice + extra * 10,
+    name: `Golden-Hour Wave ${clamped}`,
+    legDistance: base.legDistance + extra * 140,
+    chaiPrice: CHAI_TIER_PRICES.boss_only,
     parTimeSec: base.parTimeSec + extra * 10,
-    baseSpeed: Math.min(39, base.baseSpeed + extra * 1.4),
-    trafficSpeed: Math.min(18, base.trafficSpeed + extra * 0.9),
+    baseSpeed: Math.min(36, base.baseSpeed + extra * 1.2),
+    trafficSpeed: Math.min(16, base.trafficSpeed + extra * 0.8),
   };
 }
 
-export function getChaiTierPrices(basePrice: number): {
+/**
+ * Fixed authentic Indian roadside tapri pricing:
+ * - ₹10 = 1 Cup (Boss Only)
+ * - ₹20 = 2 Cups (Boss + Me)
+ * - ₹50 = 5 Cups (Full Tray for All)
+ */
+export function getChaiTierPrices(_basePrice?: number): {
   boss_only: number;
   boss_and_me: number;
   vip_tray: number;
 } {
   return {
-    boss_only: basePrice,
-    boss_and_me: basePrice * 2,
-    vip_tray: basePrice * 3,
+    boss_only: CHAI_TIER_PRICES.boss_only,
+    boss_and_me: CHAI_TIER_PRICES.boss_and_me,
+    vip_tray: CHAI_TIER_PRICES.vip_tray,
   };
 }
 
@@ -357,34 +456,32 @@ export function resolveTeaTasteTier(teaCupsCollected: number): TeaTasteTier {
 
 export function computeRunnerSpeed(params: {
   streetPhase: number;
+  difficulty?: DifficultyId;
   teaCupsCollected: number;
   teaRushTimer: number;
   isTurboDash: boolean;
   leg: RunLeg;
   chaiTier?: ChaiTier | null;
 }): { speed: number; multiplier: number } {
-  const phaseDef = getStreetPhase(params.streetPhase);
-  const teaStackSpeed = Math.min(10.0, params.teaCupsCollected * 0.6);
-  const returnLegBoost = params.leg === 'to_pc_solution' ? 1.5 : 0;
-  // Tier 2 (Boss + Me) & Tier 3 (VIP Tray) give a happy morale & speed boost on Leg 2!
+  const phaseDef = getStreetPhase(params.streetPhase, params.difficulty);
+  const teaStackSpeed = Math.min(8.5, params.teaCupsCollected * 0.55);
+  const returnLegBoost = params.leg === 'to_pc_solution' ? 1.4 : 0;
   const moraleBoost =
     params.leg === 'to_pc_solution' &&
     (params.chaiTier === 'boss_and_me' || params.chaiTier === 'vip_tray')
-      ? 2.2
+      ? 2.1
       : 0;
-  const rushBonus = params.teaRushTimer > 0 ? 6.5 : 0;
-  const dashBonus = params.isTurboDash ? 14.5 : 0;
+  const rushBonus = params.teaRushTimer > 0 ? 6.0 : 0;
+  const dashBonus = params.isTurboDash ? 13.5 : 0;
   const speed = Math.min(
-    48,
+    46,
     phaseDef.baseSpeed + teaStackSpeed + returnLegBoost + moraleBoost + rushBonus + dashBonus
   );
 
   const taste = resolveTeaTasteTier(params.teaCupsCollected);
   const multiplier = Math.min(
     6,
-    params.streetPhase +
-      Math.max(0, taste.stars - 1) +
-      (params.teaRushTimer > 0 ? 1 : 0)
+    phaseDef.phase + Math.max(0, taste.stars - 1) + (params.teaRushTimer > 0 ? 1 : 0)
   );
   return { speed, multiplier };
 }
@@ -401,19 +498,19 @@ export interface TeaTierPurchaseResult {
 }
 
 /**
- * Resolves the 3-Tier Chai Purchase System (Boss Priority Rule) + Funny Udhaar Tab at Sharma Chai Stall:
- * - boss_only (1x basePrice, e.g. 15c): Boss gets priority for the sole cup.
- * - boss_and_me (2x basePrice, e.g. 30c): 2-cup holder + runner sips happily for speed & morale boost!
- * - vip_tray (3x basePrice, e.g. 45c): 5-cup tray! Hands chai to all 3 Needy Customers so they stop chasing!
- * - udhaar (0 coins required): Red khata tab + +12s timer penalty -> late Boss scolding.
+ * Resolves the 3-Tier Rupee Purchase System + Udhaar Credit (+12s) at Sharma Chai Tapri:
+ * - boss_only (₹10): 1 Cup for Boss.
+ * - boss_and_me (₹20): 2 Cups (Boss + Me) + morale speed boost on Leg 2.
+ * - vip_tray (₹50): 5-Cup Full Tray for Boss + Me + All Customers (pacifies chasers!).
+ * - udhaar (₹0): Red khata tab + +12s timer penalty when player arrives with < ₹10.
  */
 export function resolveTeaTierPurchase(params: {
   tier: ChaiTier;
-  basePrice: number;
+  basePrice?: number;
   runCoins: number;
 }): TeaTierPurchaseResult {
-  const { tier, basePrice, runCoins } = params;
-  const prices = getChaiTierPrices(basePrice);
+  const { tier, runCoins } = params;
+  const prices = getChaiTierPrices();
 
   if (tier === 'udhaar') {
     return {
@@ -477,16 +574,6 @@ const SCOLD_UDHAAR_QUOTES = [
   'Pocket khali tha kya?! Cutting chai on udhaar and still late — back to work!',
 ];
 
-/**
- * Evaluates the PC Solution Boss's comedic reaction on arrival:
- * 1. Late / Refilled / Udhaar -> 'scolded' (Sad & Embarrassed, small pay)
- * 2. Fast & No Refill, teaHitsRemaining === 1 (2 hits taken) -> 'empty_cup' ("Did you bring tea or just the cup?!", 0 bonus!)
- * 3. Fast & No Refill, teaHitsRemaining === 2 (1 hit taken) -> 'half_empty' ("Did you drink half on the way?!", 50% bonus!)
- * 4. Fast & No Refill, teaHitsRemaining >= 3 (0 hits taken):
- *    - vip_tray -> 'vip_party' ("Yeh hui na baat! Sabko khush kar diya!", Ecstatic, 160% bonus!)
- *    - boss_and_me -> 'double_win' (Super Happy clink cups, 115% bonus!)
- *    - boss_only -> 'boss_only_sad' ("Good job! Ab kaam pe lag ja!", Comedically Sad stomach rumble, 100% bonus!)
- */
 export function evaluateBossVerdict(params: {
   elapsedSec: number;
   parTimeSec: number;
@@ -496,8 +583,10 @@ export function evaluateBossVerdict(params: {
   teaCupsCollected: number;
   streetPhase: number;
   teaScoreBonus: number;
+  difficulty?: DifficultyId;
 }): BossEvaluationResult {
   const taste = resolveTeaTasteTier(params.teaCupsCollected);
+  const diffMult = params.difficulty ? getDifficultyConfig(params.difficulty).techCoinMultiplier : 1;
   const isLateOrRefilled =
     params.refillCount > 0 ||
     params.elapsedSec > params.parTimeSec ||
@@ -505,7 +594,7 @@ export function evaluateBossVerdict(params: {
 
   if (isLateOrRefilled) {
     const baseSmallPay = 15 + params.streetPhase * 8;
-    const bonusCoins = Math.round(baseSmallPay * taste.bonusMultiplier);
+    const bonusCoins = Math.round(baseSmallPay * taste.bonusMultiplier * diffMult);
     if (params.chaiTier === 'udhaar') {
       return {
         verdict: 'scolded',
@@ -533,23 +622,20 @@ export function evaluateBossVerdict(params: {
     };
   }
 
-  // Fast & no refill — compute full Praise bonus base
   const timeSaved = Math.max(0, Math.round(params.parTimeSec - params.elapsedSec));
-  const baseBonus = 50 + params.streetPhase * 24 + timeSaved * 3;
-  const fullBonus = Math.round(baseBonus * taste.bonusMultiplier * params.teaScoreBonus);
+  const baseBonus = 50 + params.streetPhase * 24 + timeSaved * 2.5;
+  const fullBonus = Math.round(baseBonus * taste.bonusMultiplier * params.teaScoreBonus * diffMult);
 
-  // 2 hits taken (teaHitsRemaining === 1): Boss tilts almost-empty cup upside down with single drip!
   if (params.teaHitsRemaining <= 1) {
     return {
       verdict: 'empty_cup',
       mood: 'sad_embarrassed',
       bonusCoins: 0,
       quote: 'Did you bring tea or just the cup?!',
-      chaiConditionLabel: '1 Drop Left (2 Hits)',
+      chaiConditionLabel: '1 Drop Left (Heavy Spill)',
     };
   }
 
-  // 1 hit taken (teaHitsRemaining === 2): Chai stain on runner + Boss inspects half-empty cup suspiciously!
   if (params.teaHitsRemaining === 2) {
     return {
       verdict: 'half_empty',
@@ -560,7 +646,6 @@ export function evaluateBossVerdict(params: {
     };
   }
 
-  // 0 hits taken (teaHitsRemaining === 3): Clean Praise endings based on Chai Tier!
   if (params.chaiTier === 'vip_tray') {
     return {
       verdict: 'vip_party',
@@ -602,7 +687,7 @@ export interface ObstacleCheckInput {
 }
 
 /**
- * Pure deterministic collision check for all 10 authentic Indian computer-market street obstacles.
+ * Pure deterministic collision check for all 11 Indian computer-market street obstacles.
  */
 export function checkObstacleHit(input: ObstacleCheckInput): boolean {
   const zDiff = Math.abs(input.obstacleZ - input.playerZ);
@@ -610,27 +695,27 @@ export function checkObstacleHit(input: ObstacleCheckInput): boolean {
 
   const laneX = LANE_X[input.obstacleLane];
   const xDiff = Math.abs(input.playerX - laneX);
-  const isWideVehicle = input.kind === 'rickshaw' || input.kind === 'cpu_scooter';
-  const laneHitThreshold = isWideVehicle ? 1.0 : 0.9;
+  const isWideVehicle =
+    input.kind === 'rickshaw' || input.kind === 'cpu_scooter' || input.kind === 'compact_car';
+  const laneHitThreshold = input.kind === 'compact_car' ? 1.06 : isWideVehicle ? 1.0 : 0.9;
   if (xDiff > laneHitThreshold) return false;
 
   switch (input.kind) {
-    // Jumpable low obstacles (~0.75-0.95m tall)
     case 'cat6_cables':
     case 'printer_boxes':
     case 'smoking_ups':
     case 'stray_dog':
       return input.playerY < 0.88;
 
-    // Slide-under high obstacles (clear cleanly when sliding!)
     case 'fiber_loops':
     case 'repair_banner':
     case 'monitor_carriers':
       return !input.isSliding && input.playerY < 1.95;
 
-    // Moving / Lane-blocking hazards (dodge lane!)
     case 'rickshaw':
       return input.playerY < 2.15;
+    case 'compact_car':
+      return input.playerY < 2.05;
     case 'cpu_scooter':
       return input.playerY < 1.95;
     case 'customer_blocker':
@@ -653,6 +738,13 @@ export interface StreetHitResolution {
   customerProximityDelta: number;
 }
 
+/**
+ * Rebalanced hit resolution:
+ * - Single-hit shields: each shield absorbs strictly 1 hit, shatters, and is immediately consumed.
+ * - Unshielded heavy vehicle or solid lane barrier crash on Leg 1 causes immediate wipeout/capture
+ *   (unless Second Wind passive is available).
+ * - On Leg 2, heavy vehicle/barrier impacts spill 2 tea hits (light trip hazards spill 1).
+ */
 export function resolveStreetHit(state: {
   leg: RunLeg;
   isInvincible: boolean;
@@ -661,6 +753,7 @@ export function resolveStreetHit(state: {
   stumbleWarning: boolean;
   secondWindAvailable: boolean;
   customersPacified?: boolean;
+  obstacleKind?: ObstacleKind;
 }): StreetHitResolution {
   if (state.isInvincible) {
     return {
@@ -672,18 +765,22 @@ export function resolveStreetHit(state: {
     };
   }
 
+  // Single-hit shield absorption — always consumes 1 shield immediately
   if (state.shields > 0) {
     return {
       outcome: 'shield_absorbed',
       remainingShields: state.shields - 1,
       remainingTeaHits: state.teaHitsRemaining,
       remainingSecondWind: state.secondWindAvailable,
-      customerProximityDelta: 0.05,
+      customerProximityDelta: 0.08,
     };
   }
 
+  const heavyImpact = state.obstacleKind ? isHeavyImpactObstacle(state.obstacleKind) : false;
+
   if (state.leg === 'to_pc_solution') {
-    const nextTeaHits = Math.max(0, state.teaHitsRemaining - 1);
+    const spillLoss = heavyImpact ? 2 : 1;
+    const nextTeaHits = Math.max(0, state.teaHitsRemaining - spillLoss);
     if (nextTeaHits === 0) {
       return {
         outcome: 'tea_spill_uturn',
@@ -693,7 +790,6 @@ export function resolveStreetHit(state: {
         customerProximityDelta: 0,
       };
     }
-    // If Needy Customers were pacified by Tier 3 VIP Tray, they NEVER tackle you!
     if (state.stumbleWarning && !state.customersPacified) {
       if (state.secondWindAvailable) {
         return {
@@ -717,11 +813,31 @@ export function resolveStreetHit(state: {
       remainingShields: 0,
       remainingTeaHits: nextTeaHits,
       remainingSecondWind: state.secondWindAvailable,
-      customerProximityDelta: state.customersPacified ? 0.05 : 0.45,
+      customerProximityDelta: state.customersPacified ? 0.05 : heavyImpact ? 0.65 : 0.45,
     };
   }
 
-  // Leg 1: Temple Run stumble -> catch rule
+  // Leg 1: Unshielded heavy vehicle or solid lane barrier = immediate wipeout/capture!
+  if (heavyImpact) {
+    if (state.secondWindAvailable) {
+      return {
+        outcome: 'second_wind',
+        remainingShields: 0,
+        remainingTeaHits: state.teaHitsRemaining,
+        remainingSecondWind: false,
+        customerProximityDelta: -0.75,
+      };
+    }
+    return {
+      outcome: 'caught',
+      remainingShields: 0,
+      remainingTeaHits: state.teaHitsRemaining,
+      remainingSecondWind: false,
+      customerProximityDelta: 1,
+    };
+  }
+
+  // Leg 1 light trip hazards: stumble -> catch rule
   if (!state.stumbleWarning) {
     return {
       outcome: 'stumble',
@@ -762,6 +878,8 @@ export interface SpawnedPickupSpec {
   zOffset: number;
   y: number;
   type: 'coin' | 'teacup' | 'powerup';
+  currencyKind?: CurrencyKind;
+  currencyValue?: number;
   powerUpKind?: PowerUpKind;
 }
 
@@ -770,38 +888,122 @@ export interface SegmentPattern {
   pickups: SpawnedPickupSpec[];
 }
 
+export interface LaneClearanceTracker {
+  /** World Z (decreasing negative forward) of the last spawned obstacle in each lane */
+  lastObstacleZ: [number, number, number];
+  /** Whether the last obstacle in each lane was a moving vehicle */
+  lastWasVehicle: [boolean, boolean, boolean];
+}
+
+export function createLaneClearanceTracker(): LaneClearanceTracker {
+  return {
+    lastObstacleZ: [100, 100, 100],
+    lastWasVehicle: [false, false, false],
+  };
+}
+
+export interface GenerateSegmentOptions {
+  leg?: RunLeg;
+  difficulty?: DifficultyId;
+  laneTracker?: LaneClearanceTracker;
+}
+
 /**
- * Generates guaranteed-solvable 3-lane Indian computer-market street patterns with fair coin arcs:
- * - Guarantees at least 1 safe lane on every segment.
- * - Spawns ~1.6x-1.8x the base Tier-1 chai cost in safe reachable coins across Leg 1
- *   (plus extra risk/reward side coins so players chasing Tier 2 (2x) and Tier 3 (3x) are rewarded!).
+ * Generates guaranteed-solvable 3-lane street patterns with:
+ * 1. Strict per-lane forward-Z clearance (>= 19 units for static hazards, >= 38 units for moving vehicles)
+ *    so oncoming cars/rickshaws NEVER overlap or clip into static obstacles or pedestrians.
+ * 2. Strict dual-currency split:
+ *    - Leg 1 (`to_teashop`): Floating ₹5 / ₹10 Indian Rupee coins only. Tuned so normal play earns
+ *      ~₹15-₹35 while ONLY a skilled run taking risky ₹10 jump/slide/combo lines earns ₹50 for the Full Tray.
+ *    - Leg 2 (`to_pc_solution`): Glowing PC Tech Coins only (saved to Shop & Gear bank).
  */
 export function generateSegmentPattern(
   segmentIndex: number,
   streetPhase: number,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  opts?: GenerateSegmentOptions
 ): SegmentPattern {
   const obstacles: SpawnedObstacleSpec[] = [];
   const pickups: SpawnedPickupSpec[] = [];
 
-  // Segment 0 is the clean showcase zone right outside PC Solution
   if (segmentIndex <= 0) {
     return { obstacles, pickups };
   }
 
-  const phaseDef = getStreetPhase(streetPhase);
-  const totalLegSegments = Math.max(24, Math.floor(phaseDef.legDistance / 18));
+  const leg: RunLeg = opts?.leg ?? 'to_teashop';
+  const difficulty: DifficultyId =
+    opts?.difficulty ?? (streetPhase <= 1 ? 'easy' : streetPhase === 2 ? 'medium' : 'hard');
+  const diffCfg = getDifficultyConfig(difficulty);
+  const tracker = opts?.laneTracker ?? createLaneClearanceTracker();
+  const segBaseZ = -segmentIndex * SEGMENT_LENGTH;
 
-  // Segments 1..2: Welcoming runway with an inviting starter coin arc & first steaming Tea Cup
+  const canPlaceInLane = (lane: number, zOffset: number, kind: ObstacleKind): boolean => {
+    const worldZ = segBaseZ + zOffset;
+    const prevZ = tracker.lastObstacleZ[lane];
+    const distFromPrev = Math.abs(prevZ - worldZ);
+    const placingVehicle = isMovingVehicle(kind);
+    const prevWasVehicle = tracker.lastWasVehicle[lane];
+
+    // Moving vehicles drive toward +Z (toward earlier obstacles in the same lane),
+    // so require generous forward clearance so they never spawn behind a static blocker.
+    const requiredGap =
+      placingVehicle || prevWasVehicle ? VEHICLE_FORWARD_CLEARANCE : MIN_LANE_CLEARANCE;
+    if (distFromPrev < requiredGap) {
+      return false;
+    }
+
+    // Also guard against same-segment intra-lane collisions (allow jump-slide combos separated by >= 8.5m)
+    for (const existing of obstacles) {
+      if (existing.lane !== lane) continue;
+      if (isMovingVehicle(existing.kind) || placingVehicle) return false;
+      if (Math.abs(existing.zOffset - zOffset) < 8.4) return false;
+    }
+    return true;
+  };
+
+  const commitObstacle = (lane: number, kind: ObstacleKind, zOffset: number): boolean => {
+    if (!canPlaceInLane(lane, zOffset, kind)) return false;
+    obstacles.push({ lane, kind, zOffset });
+    const worldZ = segBaseZ + zOffset;
+    if (worldZ < tracker.lastObstacleZ[lane]) {
+      tracker.lastObstacleZ[lane] = worldZ;
+      tracker.lastWasVehicle[lane] = isMovingVehicle(kind);
+    }
+    return true;
+  };
+
+  // Segments 1..2: Welcoming runway with starter currency & first steaming Tea Cup
   if (segmentIndex < 3) {
     if (segmentIndex === 1) {
-      for (let i = 0; i < 4; i++) {
+      if (leg === 'to_teashop') {
+        // Starter ₹10 (two ₹5 coins) so players immediately see bimetallic ₹ coins
         pickups.push({
           lane: 1,
-          zOffset: -3.0 - i * 3.1,
+          zOffset: -5.2,
           y: 0.95,
           type: 'coin',
+          currencyKind: 'rupee_5',
+          currencyValue: 5,
         });
+        pickups.push({
+          lane: 1,
+          zOffset: -11.4,
+          y: 0.95,
+          type: 'coin',
+          currencyKind: 'rupee_5',
+          currencyValue: 5,
+        });
+      } else {
+        for (let i = 0; i < 4; i++) {
+          pickups.push({
+            lane: 1,
+            zOffset: -3.0 - i * 3.1,
+            y: 0.95,
+            type: 'coin',
+            currencyKind: 'tech_coin',
+            currencyValue: 1,
+          });
+        }
       }
     } else {
       pickups.push({
@@ -814,11 +1016,21 @@ export function generateSegmentPattern(
     return { obstacles, pickups };
   }
 
-  // Always reserve one guaranteed safe lane
+  // Easy mode inserts wider calm spacing on every other odd breather
+  const isBreatherWave =
+    segmentIndex % 5 === 0 || (diffCfg.obstacleGapSegments >= 2 && segmentIndex % 4 === 2);
+  const isJumpSlideCombo =
+    !isBreatherWave &&
+    segmentIndex >= 4 &&
+    (segmentIndex % 7 === 4 || (difficulty === 'hard' && segmentIndex % 7 === 1));
+  const isVehicleWave =
+    !isBreatherWave &&
+    !isJumpSlideCombo &&
+    segmentIndex >= 4 &&
+    (segmentIndex % 6 === 3 || rng() < diffCfg.vehicleChance * 0.65);
+
   const safeLane = Math.floor(rng() * 3);
-  const allBlockerHazards: ObstacleKind[] = [
-    'rickshaw',
-    'cpu_scooter',
+  const staticHazards: ObstacleKind[] = [
     'customer_blocker',
     'cat6_cables',
     'printer_boxes',
@@ -828,132 +1040,203 @@ export function generateSegmentPattern(
     'repair_banner',
     'monitor_carriers',
   ];
+  const vehiclePool: ObstacleKind[] =
+    difficulty === 'easy'
+      ? ['rickshaw', 'cpu_scooter']
+      : ['rickshaw', 'cpu_scooter', 'compact_car'];
 
-  // Varied Indian Street Wave Rhythms across the extended 2.8x legs:
-  // - Every 5th segment: breather straightaway with coin sweep
-  // - Every 7th segment (offset 4): exciting Jump-then-Slide sequential combo in safe lane!
-  // - Every 6th segment (offset 3): offset oncoming Rickshaw / CPU Scooter weave!
-  const isBreatherWave = segmentIndex % 5 === 0;
-  const isJumpSlideCombo = !isBreatherWave && segmentIndex >= 4 && segmentIndex % 7 === 4;
-  const isVehicleWeave = !isBreatherWave && !isJumpSlideCombo && segmentIndex >= 5 && segmentIndex % 6 === 3;
-
-  const twoBlockChance = isBreatherWave
-    ? 0
-    : Math.min(0.74, 0.36 + (streetPhase - 1) * 0.09);
   const blockerCount = isBreatherWave
-    ? rng() < 0.55
+    ? rng() < 0.45
       ? 1
       : 0
-    : isVehicleWeave
-      ? 2
-      : rng() < twoBlockChance
+    : isVehicleWave
+      ? rng() < diffCfg.twoBlockChance
+        ? 2
+        : 1
+      : rng() < diffCfg.twoBlockChance
         ? 2
         : 1;
 
   const candidateLanes = [0, 1, 2].filter((l) => l !== safeLane);
   if (rng() < 0.5) candidateLanes.reverse();
-
   const chosenLanes = candidateLanes.slice(0, blockerCount);
-  const blockedLanes = new Set<number>(chosenLanes);
+  const blockedLanes = new Set<number>();
 
-  if (isVehicleWeave) {
-    // Offset oncoming rickshaw / CPU delivery scooter wave for high-energy lane weaving!
+  if (isVehicleWave) {
     chosenLanes.forEach((lane, idx) => {
-      const kind: ObstacleKind = (segmentIndex + idx) % 2 === 0 ? 'rickshaw' : 'cpu_scooter';
-      obstacles.push({
-        lane,
-        kind,
-        zOffset: idx === 0 ? -4.5 : -12.6,
-      });
+      const vehicleKind = vehiclePool[(segmentIndex + idx + Math.floor(rng() * vehiclePool.length)) % vehiclePool.length];
+      const zOff = idx === 0 ? -5.0 : -12.4;
+      if (commitObstacle(lane, vehicleKind, zOff)) {
+        blockedLanes.add(lane);
+      } else {
+        // Fallback to static hazard if lane forward clearance is not clear for oncoming traffic
+        const fallbackKind = staticHazards[Math.floor(rng() * staticHazards.length)];
+        if (commitObstacle(lane, fallbackKind, -8.0)) {
+          blockedLanes.add(lane);
+        }
+      }
     });
   } else {
     for (const lane of chosenLanes) {
-      const kind = allBlockerHazards[Math.floor(rng() * allBlockerHazards.length)];
-      obstacles.push({
-        lane,
-        kind,
-        zOffset: -8.0,
-      });
+      const wantVehicle = rng() < diffCfg.vehicleChance;
+      const preferredKind = wantVehicle
+        ? vehiclePool[Math.floor(rng() * vehiclePool.length)]
+        : staticHazards[Math.floor(rng() * staticHazards.length)];
+      if (commitObstacle(lane, preferredKind, -8.0)) {
+        blockedLanes.add(lane);
+      } else if (wantVehicle) {
+        const fallbackKind = staticHazards[Math.floor(rng() * staticHazards.length)];
+        if (commitObstacle(lane, fallbackKind, -8.0)) {
+          blockedLanes.add(lane);
+        }
+      }
     }
   }
 
-  // Safe lane action: either Jump-then-Slide combo, single jump/slide obstacle, or clean sprint!
+  // Safe lane action: Jump-then-Slide combo, single jump/slide obstacle, or clean sprint
   let safeLaneAction: 'clear' | 'jump' | 'slide' | 'jump_slide_combo' = 'clear';
   if (isJumpSlideCombo) {
     const lowKind = JUMPABLE_OBSTACLES[Math.floor(rng() * JUMPABLE_OBSTACLES.length)];
     const highKind = SLIDEABLE_OBSTACLES[Math.floor(rng() * SLIDEABLE_OBSTACLES.length)];
-    obstacles.push({ lane: safeLane, kind: lowKind, zOffset: -4.2 });
-    obstacles.push({ lane: safeLane, kind: highKind, zOffset: -13.0 });
-    safeLaneAction = 'jump_slide_combo';
-  } else if (!isBreatherWave && !isVehicleWeave && rng() < (streetPhase >= 2 ? 0.4 : 0.32)) {
+    const placedLow = commitObstacle(safeLane, lowKind, -4.2);
+    if (placedLow) {
+      // Directly place the paired high obstacle in the same combo segment (8.8m separation)
+      obstacles.push({ lane: safeLane, kind: highKind, zOffset: -13.0 });
+      const comboTailZ = segBaseZ - 13.0;
+      if (comboTailZ < tracker.lastObstacleZ[safeLane]) {
+        tracker.lastObstacleZ[safeLane] = comboTailZ;
+        tracker.lastWasVehicle[safeLane] = false;
+      }
+      safeLaneAction = 'jump_slide_combo';
+    }
+  } else if (!isBreatherWave && !isVehicleWave && rng() < diffCfg.comboChance + 0.14) {
     const isJump = rng() < 0.54;
     const actionKind = isJump
       ? JUMPABLE_OBSTACLES[Math.floor(rng() * JUMPABLE_OBSTACLES.length)]
       : SLIDEABLE_OBSTACLES[Math.floor(rng() * SLIDEABLE_OBSTACLES.length)];
-    obstacles.push({
-      lane: safeLane,
-      kind: actionKind,
-      zOffset: -8.0,
-    });
-    safeLaneAction = isJump ? 'jump' : 'slide';
+    if (commitObstacle(safeLane, actionKind, -8.0)) {
+      safeLaneAction = isJump ? 'jump' : 'slide';
+    }
   }
 
-  // Spread coin arcs evenly across the longer 2.8x street so 1x (15c), 2x (30c), and 3x (45c) stay fair & exciting!
-  const safeArcStride = Math.max(
-    2,
-    Math.round((totalLegSegments * 3.4) / (phaseDef.chaiPrice * 2.25))
-  );
-  const spawnSafeArc = segmentIndex % safeArcStride === 1 || safeLaneAction === 'jump_slide_combo';
-
-  if (spawnSafeArc) {
+  // === DUAL-CURRENCY PICKUP SPAWNING ===
+  if (leg === 'to_teashop') {
+    // LEG 1: Floating Indian Rupees (₹5 on standard lines, ₹10 ONLY on risky jump/slide/combo/weave lines!)
     if (safeLaneAction === 'jump_slide_combo') {
-      // Guiding coins: high arc over the jump obstacle (-4.2) then low duck coins under the slide obstacle (-13.0)!
-      pickups.push({ lane: safeLane, zOffset: -2.4, y: 1.55, type: 'coin' });
-      pickups.push({ lane: safeLane, zOffset: -4.2, y: 2.25, type: 'coin' });
-      pickups.push({ lane: safeLane, zOffset: -6.2, y: 1.4, type: 'coin' });
-      pickups.push({ lane: safeLane, zOffset: -11.4, y: 0.62, type: 'coin' });
-      pickups.push({ lane: safeLane, zOffset: -13.2, y: 0.62, type: 'coin' });
-    } else {
-      const safeArcCount = safeLaneAction !== 'clear' ? 4 : streetPhase >= 3 ? 4 : 3;
-      const startZ = -2.6;
-      const spacing = safeArcCount >= 4 ? 3.2 : 3.8;
-
-      for (let i = 0; i < safeArcCount; i++) {
-        const zOffset = startZ - i * spacing;
-        let y = 0.95;
-        if (safeLaneAction === 'jump') {
-          const t = Math.max(0, 1 - Math.abs(zOffset + 8.0) / 5.6);
-          y = 0.95 + t * 1.48;
-        } else if (safeLaneAction === 'slide') {
-          y = 0.62;
-        }
-        pickups.push({
-          lane: safeLane,
-          zOffset,
-          y,
-          type: 'coin',
-        });
-      }
+      // High-skill Jump-Slide combo rewards a gleaming ₹10 at the jump peak + ₹5 under the slide!
+      pickups.push({
+        lane: safeLane,
+        zOffset: -4.2,
+        y: 2.28,
+        type: 'coin',
+        currencyKind: 'rupee_10',
+        currencyValue: 10,
+      });
+      pickups.push({
+        lane: safeLane,
+        zOffset: -13.0,
+        y: 0.62,
+        type: 'coin',
+        currencyKind: 'rupee_5',
+        currencyValue: 5,
+      });
+    } else if (safeLaneAction === 'jump') {
+      // Risky jump peak: ₹10 on odd segments, ₹5 on even segments
+      const isTen = segmentIndex % 3 === 1;
+      pickups.push({
+        lane: safeLane,
+        zOffset: -8.0,
+        y: 2.32,
+        type: 'coin',
+        currencyKind: isTen ? 'rupee_10' : 'rupee_5',
+        currencyValue: isTen ? 10 : 5,
+      });
+    } else if (safeLaneAction === 'slide') {
+      // Risky slide under overhead banner/cable
+      const isTen = segmentIndex % 4 === 2;
+      pickups.push({
+        lane: safeLane,
+        zOffset: -8.0,
+        y: 0.62,
+        type: 'coin',
+        currencyKind: isTen ? 'rupee_10' : 'rupee_5',
+        currencyValue: isTen ? 10 : 5,
+      });
+    } else if (isVehicleWave && blockedLanes.size >= 1) {
+      // Risky weave past oncoming traffic: place a single ₹5 or ₹10 in the tight open lane
+      const isTen = blockedLanes.size >= 2 && segmentIndex % 2 === 1;
+      pickups.push({
+        lane: safeLane,
+        zOffset: -9.2,
+        y: 1.0,
+        type: 'coin',
+        currencyKind: isTen ? 'rupee_10' : 'rupee_5',
+        currencyValue: isTen ? 10 : 5,
+      });
+    } else if (segmentIndex % 6 === 1) {
+      // Occasional calm-lane ₹5 coin so casual players still build ₹15-₹25 reliably
+      pickups.push({
+        lane: safeLane,
+        zOffset: -8.6,
+        y: 0.95,
+        type: 'coin',
+        currencyKind: 'rupee_5',
+        currencyValue: 5,
+      });
     }
   } else {
-    // Alternate offset segments offer risk-reward bonus side-lane coin arcs (great for chasing Tier 2 & Tier 3 VIP Tray!)
-    const openSideLanes = [0, 1, 2].filter((l) => l !== safeLane && !blockedLanes.has(l));
-    const bonusPhase = (segmentIndex + Math.floor(safeArcStride / 2)) % safeArcStride === 1;
-    if (openSideLanes.length > 0 && bonusPhase) {
-      const bonusLane = openSideLanes[0];
-      const bonusCount = streetPhase >= 2 ? 4 : 3;
-      for (let i = 0; i < bonusCount; i++) {
-        pickups.push({
-          lane: bonusLane,
-          zOffset: -3.2 - i * 3.3,
-          y: 0.95,
-          type: 'coin',
-        });
+    // LEG 2: Glowing PC Tech Coins ONLY (persisted to Shop & Gear bank!)
+    const spawnTechArc =
+      safeLaneAction !== 'clear' || segmentIndex % 2 === 1;
+    if (spawnTechArc) {
+      if (safeLaneAction === 'jump_slide_combo') {
+        pickups.push({ lane: safeLane, zOffset: -2.4, y: 1.55, type: 'coin', currencyKind: 'tech_coin', currencyValue: 1 });
+        pickups.push({ lane: safeLane, zOffset: -4.2, y: 2.28, type: 'coin', currencyKind: 'tech_coin', currencyValue: 1 });
+        pickups.push({ lane: safeLane, zOffset: -6.2, y: 1.4, type: 'coin', currencyKind: 'tech_coin', currencyValue: 1 });
+        pickups.push({ lane: safeLane, zOffset: -11.4, y: 0.62, type: 'coin', currencyKind: 'tech_coin', currencyValue: 1 });
+        pickups.push({ lane: safeLane, zOffset: -13.2, y: 0.62, type: 'coin', currencyKind: 'tech_coin', currencyValue: 1 });
+      } else {
+        const count = safeLaneAction !== 'clear' ? 4 : 3;
+        const startZ = -2.8;
+        const spacing = count >= 4 ? 3.2 : 3.8;
+        for (let i = 0; i < count; i++) {
+          const zOffset = startZ - i * spacing;
+          let y = 0.95;
+          if (safeLaneAction === 'jump') {
+            const t = Math.max(0, 1 - Math.abs(zOffset + 8.0) / 5.6);
+            y = 0.95 + t * 1.48;
+          } else if (safeLaneAction === 'slide') {
+            y = 0.62;
+          }
+          pickups.push({
+            lane: safeLane,
+            zOffset,
+            y,
+            type: 'coin',
+            currencyKind: 'tech_coin',
+            currencyValue: 1,
+          });
+        }
+      }
+    } else {
+      const openSideLanes = [0, 1, 2].filter((l) => l !== safeLane && !blockedLanes.has(l));
+      if (openSideLanes.length > 0 && segmentIndex % 4 === 0) {
+        const bonusLane = openSideLanes[0];
+        for (let i = 0; i < 3; i++) {
+          pickups.push({
+            lane: bonusLane,
+            zOffset: -3.4 - i * 3.4,
+            y: 0.95,
+            type: 'coin',
+            currencyKind: 'tech_coin',
+            currencyValue: 1,
+          });
+        }
       }
     }
   }
 
-  // Periodic glowing 3D collectible lane Power-Ups cycling all 4 kinds cleanly on reachable lanes!
+  // Periodic glowing 3D collectible lane Power-Ups cycling all 4 kinds cleanly
   const powerUpCycle: readonly PowerUpKind[] = [
     'chai_board',
     'coin_magnet',
@@ -971,10 +1254,9 @@ export function generateSegmentPattern(
       powerUpKind: kind,
     });
   } else {
-    // Spread steaming Tea Cups cleanly across the longer street (~7-9 cups per leg)
     const spawnTeaCup = segmentIndex % 6 === 2;
     if (spawnTeaCup) {
-      const teaLane = rng() < 0.75 ? safeLane : Math.floor(rng() * 3);
+      const teaLane = rng() < 0.78 ? safeLane : Math.floor(rng() * 3);
       pickups.push({
         lane: teaLane,
         zOffset: -15.6,

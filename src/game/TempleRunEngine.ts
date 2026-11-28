@@ -5,6 +5,8 @@ import {
   BOSS_PROFILE,
   CHARACTERS,
   ChaiTier,
+  CurrencyKind,
+  DifficultyId,
   GamePhase,
   ObstacleKind,
   PlayerMood,
@@ -15,14 +17,21 @@ import {
   SKINS,
 } from './types';
 import {
+  CHAI_TIER_PRICES,
   checkObstacleHit,
   computeGearStats,
   computeRunnerSpeed,
+  createLaneClearanceTracker,
   evaluateBossVerdict,
   generateSegmentPattern,
   getChaiTierPrices,
+  getDifficultyConfig,
+  getDifficultyPhaseNumber,
+  getNextDifficulty,
   getStreetPhase,
+  isHeavyImpactObstacle,
   LANE_X,
+  LaneClearanceTracker,
   MAX_TEA_HITS,
   resolveStreetHit,
   resolveTeaTasteTier,
@@ -36,40 +45,45 @@ import {
   createKhataBookTexture,
   createLaptopRepairBannerTexture,
   createPCSolutionSignTextures,
+  createRupeeCoinTexture,
   createSidewalkTexture,
   createSoftContactShadowTexture,
   createTeaShopSignTexture,
+  createTechCoinTexture,
   loadPortraitCutoutTexture,
 } from './textures';
 import {
   animateBossRig,
   animateNeedyCustomerPack,
   animateRunnerRig,
-  BossAnimMode,
   BossRig,
   createBossRig,
   createNeedyCustomerPack,
   createRunnerRig,
-  CustomerPackMode,
+  knockOutChaser,
   NeedyCustomerPack,
+  resetCustomerPackPhysics,
   RunnerAnimMode,
   RunnerRig,
 } from './characterMesh';
 import {
   BazaarTexturePack,
   createAsphaltShaderMaterial,
-  createCoinMesh,
   createGoldenSkyDome,
   createObstacleMesh,
   createPCSolutionLandmark,
   createPowerUpMesh,
+  createRupeeCoinMesh,
   createSteamingTeaCupMesh,
   createStreetSegment,
   createTeaShopLandmark,
+  createTechCoinMesh,
   SEGMENT_LENGTH,
   updateSkyDomeTheme,
 } from './worldBuilder';
 import { GameAudio } from './audio';
+
+export type MidRunCutsceneKind = 'tea_arrive' | 'tea_leave' | 'tea_spill_uturn';
 
 interface ActiveObstacle {
   mesh: THREE.Group;
@@ -77,6 +91,11 @@ interface ActiveObstacle {
   lane: number;
   halfDepth: number;
   isMovingVehicle: boolean;
+  brakeLights?: THREE.Group;
+  currentTrafficSpeed: number;
+  braking: boolean;
+  brakeHornPlayed: boolean;
+  passByPlayed: boolean;
   localZ: number;
   hit: boolean;
   nearMissed: boolean;
@@ -85,6 +104,8 @@ interface ActiveObstacle {
 interface ActivePickup {
   mesh: THREE.Object3D;
   type: 'coin' | 'teacup' | 'powerup';
+  currencyKind?: CurrencyKind;
+  currencyValue?: number;
   powerUpKind?: PowerUpKind;
   lane: number;
   baseY: number;
@@ -112,6 +133,7 @@ export interface EngineCallbacks {
   onPhaseChange: (phase: GamePhase) => void;
   onStatsChange: (stats: RunStats) => void;
   onSaveUpdate: (updater: (prev: SaveData) => SaveData) => void;
+  onMidRunCutscene?: (kind: MidRunCutsceneKind) => void;
 }
 
 const PACIFIED_REMINDERS = [
@@ -162,6 +184,7 @@ export class TempleRunEngine {
   private worldGroup: THREE.Group;
   private segments: SegmentRecord[] = [];
   private nextSegmentIndex = 0;
+  private laneTracker: LaneClearanceTracker = createLaneClearanceTracker();
 
   private runner!: RunnerRig;
   private bossRig!: BossRig;
@@ -175,18 +198,24 @@ export class TempleRunEngine {
 
   // Core game state
   private phase: GamePhase = 'title';
+  private difficulty: DifficultyId = 'easy';
   private streetPhase = 1;
   private leg: RunLeg = 'to_teashop';
   private legDistance = 0;
   private customLegTarget: number | null = null;
   private totalDistance = 0;
   private score = 0;
-  private runCoins = 0;
+  /** Leg 1 Indian Rupees (₹5 / ₹10) used ONLY at Sharma Chai Tapri */
+  private leg1Rupees = 0;
+  /** Leg 2 PC Tech Coins earned on return sprint (persisted to Shop & Gear bank) */
+  private leg2TechCoins = 0;
   private chaiMoneyReadyTriggered = false;
   private chaiTier: ChaiTier | null = null;
+  private pendingLeg2Tier: ChaiTier | null = null;
   private customersPacified = false;
   private inCoinDashLoop = false;
   private pacifiedChatterTimer = 5.0;
+  private waitingForMidRunCutscene = false;
 
   private teaCupsCollected = 0;
   private teaHitsRemaining = MAX_TEA_HITS;
@@ -194,12 +223,12 @@ export class TempleRunEngine {
   private elapsedSec = 0;
   private paidWithUdhaar = false;
 
-  private speed = 19.5;
+  private speed = 18.2;
   private speedMultiplier = 1;
   private teaRushTimer = 0;
   private teaRushMax = 4.5;
-  private shields = 1;
-  private maxShields = 1;
+  private shields = 0;
+  private maxShields = 0;
   private secondWindAvailable = false;
 
   // Needy Customer chase proximity
@@ -295,14 +324,22 @@ export class TempleRunEngine {
     this.renderer.domElement.className = 'touch-canvas';
     container.appendChild(this.renderer.domElement);
 
+    this.difficulty = initialSave.difficulty ?? 'easy';
+    this.streetPhase = getDifficultyPhaseNumber(this.difficulty);
     this.scene = new THREE.Scene();
-    const firstPhase = getStreetPhase(1);
-    this.scene.background = new THREE.Color(firstPhase.fogColor);
-    this.scene.fog = new THREE.FogExp2(firstPhase.fogColor, firstPhase.fogDensity);
+    const firstDiff = getDifficultyConfig(this.difficulty);
+    this.scene.background = new THREE.Color(firstDiff.fogColor);
+    this.scene.fog = new THREE.FogExp2(firstDiff.fogColor, firstDiff.fogDensity);
 
-    // Rich golden-hour procedural sky dome
+    // Rich procedural sky dome tailored to Easy / Medium / Hard scenery
     this.skyDome = createGoldenSkyDome();
-    updateSkyDomeTheme(this.skyDome, firstPhase.skyTop, firstPhase.fogColor);
+    updateSkyDomeTheme(
+      this.skyDome,
+      firstDiff.skyTop,
+      firstDiff.fogColor,
+      firstDiff.skyMid,
+      firstDiff.sunDir
+    );
     this.scene.add(this.skyDome);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -321,11 +358,11 @@ export class TempleRunEngine {
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
 
-    // Warm golden-hour directional sun + rich sky/ground hemisphere bounce + rim highlight
-    this.hemiLight = new THREE.HemisphereLight(firstPhase.hemiSky, firstPhase.hemiGround, 0.92);
+    // Directional sun + rich sky/ground hemisphere bounce matched to selected difficulty scenery
+    this.hemiLight = new THREE.HemisphereLight(firstDiff.hemiSky, firstDiff.hemiGround, 0.94);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(firstPhase.sunColor, firstPhase.sunIntensity);
+    this.sunLight = new THREE.DirectionalLight(firstDiff.sunColor, firstDiff.sunIntensity);
     this.sunLight.position.set(16, 22, 18);
     this.scene.add(this.sunLight.target);
     if (!this.isSoftwareGl) {
@@ -381,6 +418,9 @@ export class TempleRunEngine {
       teaShopSign: createTeaShopSignTexture(aniso),
       khataBookMap: createKhataBookTexture(aniso),
       coinMap: createCoinEmblemTexture(aniso),
+      rupee5Map: createRupeeCoinTexture(aniso, 5),
+      rupee10Map: createRupeeCoinTexture(aniso, 10),
+      techCoinMap: createTechCoinTexture(aniso),
     };
 
     for (const profile of CHARACTERS) {
@@ -493,6 +533,7 @@ export class TempleRunEngine {
     }
     this.segments = [];
     this.nextSegmentIndex = 0;
+    this.laneTracker = createLaneClearanceTracker();
   }
 
   private resetWorldSegments(): void {
@@ -507,7 +548,12 @@ export class TempleRunEngine {
     const segGroup = createStreetSegment(index, this.textures, this.asphaltMaterial);
     segGroup.position.z = zPos;
 
-    const pattern = generateSegmentPattern(index, this.streetPhase);
+    const diffCfg = getDifficultyConfig(this.difficulty);
+    const pattern = generateSegmentPattern(index, this.streetPhase, Math.random, {
+      leg: this.leg,
+      difficulty: this.difficulty,
+      laneTracker: this.laneTracker,
+    });
     const obstacles: ActiveObstacle[] = [];
     const pickups: ActivePickup[] = [];
 
@@ -521,6 +567,11 @@ export class TempleRunEngine {
         lane: spec.lane,
         halfDepth: built.halfDepth,
         isMovingVehicle: built.isMovingVehicle,
+        brakeLights: built.brakeLights,
+        currentTrafficSpeed: built.isMovingVehicle ? diffCfg.trafficSpeed : 0,
+        braking: false,
+        brakeHornPlayed: false,
+        passByPlayed: false,
         localZ: spec.zOffset,
         hit: false,
         nearMissed: false,
@@ -533,14 +584,20 @@ export class TempleRunEngine {
         mesh = createPowerUpMesh(pSpec.powerUpKind);
       } else if (pSpec.type === 'teacup') {
         mesh = createSteamingTeaCupMesh();
+      } else if (pSpec.currencyKind === 'tech_coin') {
+        mesh = createTechCoinMesh(this.textures.techCoinMap);
+      } else if (pSpec.currencyKind === 'rupee_10') {
+        mesh = createRupeeCoinMesh(this.textures.rupee10Map, true);
       } else {
-        mesh = createCoinMesh(this.textures.coinMap);
+        mesh = createRupeeCoinMesh(this.textures.rupee5Map, false);
       }
       mesh.position.set(LANE_X[pSpec.lane], pSpec.y, pSpec.zOffset);
       segGroup.add(mesh);
       pickups.push({
         mesh,
         type: pSpec.type,
+        currencyKind: pSpec.currencyKind,
+        currencyValue: pSpec.currencyValue,
         powerUpKind: pSpec.powerUpKind,
         lane: pSpec.lane,
         baseY: pSpec.y,
@@ -572,26 +629,40 @@ export class TempleRunEngine {
     this.customerPack.root.visible = false;
   }
 
-  private applyStreetPhaseLighting(phaseNum: number): void {
-    const theme = getStreetPhase(phaseNum);
-    this.scene.background = new THREE.Color(theme.fogColor);
-    updateSkyDomeTheme(this.skyDome, theme.skyTop, theme.fogColor);
-    (this.scene.fog as THREE.FogExp2).color.setHex(theme.fogColor);
-    (this.scene.fog as THREE.FogExp2).density = theme.fogDensity;
-    this.sunLight.color.setHex(theme.sunColor);
-    this.sunLight.intensity = theme.sunIntensity;
-    this.hemiLight.color.setHex(theme.hemiSky);
-    this.hemiLight.groundColor.setHex(theme.hemiGround);
+  private applyDifficultyScenery(diff: DifficultyId): void {
+    const cfg = getDifficultyConfig(diff);
+    this.scene.background = new THREE.Color(cfg.fogColor);
+    updateSkyDomeTheme(this.skyDome, cfg.skyTop, cfg.fogColor, cfg.skyMid, cfg.sunDir);
+    (this.scene.fog as THREE.FogExp2).color.setHex(cfg.fogColor);
+    (this.scene.fog as THREE.FogExp2).density = cfg.fogDensity;
+    this.sunLight.color.setHex(cfg.sunColor);
+    this.sunLight.intensity = cfg.sunIntensity;
+    this.hemiLight.color.setHex(cfg.hemiSky);
+    this.hemiLight.groundColor.setHex(cfg.hemiGround);
+  }
+
+  /** Live-previews Easy / Medium / Hard scenery lighting & sky dome immediately */
+  public setDifficulty(diff: DifficultyId): void {
+    this.difficulty = diff;
+    this.streetPhase = getDifficultyPhaseNumber(diff);
+    this.applyDifficultyScenery(diff);
+    this.emitHud();
   }
 
   public updateSave(nextSave: SaveData): void {
     const needsRebuild =
       nextSave.selectedCharacter !== this.save.selectedCharacter ||
       nextSave.equippedSkin !== this.save.equippedSkin;
+    const diffChanged = nextSave.difficulty !== this.difficulty;
     this.save = nextSave;
     this.audio.setMuted(nextSave.muted);
     if (needsRebuild) {
       this.rebuildRunnerMesh();
+    }
+    if (diffChanged && (this.phase === 'title' || this.phase === 'stageclear' || this.phase === 'caught')) {
+      this.difficulty = nextSave.difficulty;
+      this.streetPhase = getDifficultyPhaseNumber(this.difficulty);
+      this.applyDifficultyScenery(this.difficulty);
     }
     this.emitHud();
   }
@@ -609,23 +680,35 @@ export class TempleRunEngine {
     this.audio.unlock();
   }
 
-  public startRun(phaseOverride?: number, skipIntro = false): void {
+  public startRun(difficultyOverride?: DifficultyId | number, skipIntro = false): void {
     this.audio.unlock();
-    this.streetPhase = phaseOverride ?? this.streetPhase;
+    if (
+      difficultyOverride === 'easy' ||
+      difficultyOverride === 'medium' ||
+      difficultyOverride === 'hard'
+    ) {
+      this.difficulty = difficultyOverride;
+    } else {
+      this.difficulty = this.save.difficulty ?? 'easy';
+    }
+    this.streetPhase = getDifficultyPhaseNumber(this.difficulty);
     const gear = computeGearStats(this.save.gearLevels);
     const abilityDef =
       ABILITIES.find((a) => a.id === this.save.equippedAbility) ?? ABILITIES[0];
 
-    this.applyStreetPhaseLighting(this.streetPhase);
+    this.applyDifficultyScenery(this.difficulty);
+    this.waitingForMidRunCutscene = false;
 
     this.leg = 'to_teashop';
     this.legDistance = 0;
     this.customLegTarget = null;
     this.totalDistance = 0;
     this.score = 0;
-    this.runCoins = 0;
+    this.leg1Rupees = 0;
+    this.leg2TechCoins = 0;
     this.chaiMoneyReadyTriggered = false;
     this.chaiTier = null;
+    this.pendingLeg2Tier = null;
     this.customersPacified = false;
     this.inCoinDashLoop = false;
     this.pacifiedChatterTimer = 5.0;
@@ -686,6 +769,7 @@ export class TempleRunEngine {
     this.runner.root.rotation.y = 0;
     this.bossRig.root.position.set(2.05, 0, -1.6);
     this.customerPack.root.visible = true;
+    resetCustomerPackPhysics(this.customerPack, 0, 4.8);
     this.introTimer = 1.25;
     this.setPhase('intro');
     this.showCallout('CHAI TIME! RUN!!', '#fbbf24');
@@ -702,7 +786,8 @@ export class TempleRunEngine {
     this.runner.root.position.set(0, 0, 0);
     this.runner.root.rotation.y = Math.PI;
     this.customerPack.root.visible = true;
-    this.customerProximity = 0.38;
+    this.customerProximity = 0.36;
+    resetCustomerPackPhysics(this.customerPack, 0, 5.2);
 
     this.camPos.set(0, this.getGameplayChaseY(), this.getGameplayChaseZ());
     this.camLook.set(0, 1.55, -11);
@@ -710,33 +795,33 @@ export class TempleRunEngine {
     this.camera.fov = this.currentFov;
     this.camera.updateProjectionMatrix();
     this.setPhase('playing');
-    const st = getStreetPhase(this.streetPhase);
+    const diffCfg = getDifficultyConfig(this.difficulty);
     this.showBanner(
-      `Phase ${st.phase} · ${st.name}`,
-      `Collect ${st.chaiPrice} coins (30c = 2 cups · 45c = VIP Tray!)`
+      `${diffCfg.label} · ${diffCfg.sceneryName}`,
+      'Grab ₹5 / ₹10 coins! ₹10 = 1 Cup · ₹20 = 2 Cups · ₹50 = Full Tray'
     );
     this.emitHud();
   }
 
   /**
-   * Called from TeaShopModal for Tier 1 (Boss Only), Tier 2 (Boss + Me),
-   * Tier 3 (Full 5-Cup VIP Tray), OR Empty-Pockets Udhaar (+12s)!
+   * Called from TeaShopModal for ₹10 (Boss Only), ₹20 (Boss + Me),
+   * ₹50 (5-Cup Full Tray), OR Udhaar (+12s penalty when < ₹10).
+   * Triggers /assets/aistudio/tea-shop-leave.mp4 before Leg 2 begins!
    */
   public selectChaiTierAndReturn(tier: ChaiTier): boolean {
     this.audio.unlock();
     if (this.phase !== 'teashop') return false;
 
-    const st = getStreetPhase(this.streetPhase);
     const result = resolveTeaTierPurchase({
       tier,
-      basePrice: st.chaiPrice,
-      runCoins: this.runCoins,
+      runCoins: this.leg1Rupees,
     });
 
     if (!result.paid) return false;
 
-    this.runCoins = result.remainingRunCoins;
+    this.leg1Rupees = result.remainingRunCoins;
     this.chaiTier = result.tier;
+    this.pendingLeg2Tier = result.tier;
     this.paidWithUdhaar = result.usedUdhaar;
     this.customersPacified = result.pacifiesCustomers;
     this.inCoinDashLoop = false;
@@ -744,28 +829,48 @@ export class TempleRunEngine {
 
     if (result.usedUdhaar) {
       this.elapsedSec += result.timePenaltySec;
+    }
+
+    if (this.callbacks.onMidRunCutscene) {
+      this.audio.stopAllGameplayAudio();
+      this.waitingForMidRunCutscene = true;
+      this.emitHud();
+      this.callbacks.onMidRunCutscene('tea_leave');
+      return true;
+    }
+
+    this.beginLeg2AfterLeaveCutscene();
+    return true;
+  }
+
+  /** Resumes directly into Leg 2 (PC Tech Coin return sprint) after tea-shop-leave.mp4 finishes/skips */
+  public beginLeg2AfterLeaveCutscene(): void {
+    this.waitingForMidRunCutscene = false;
+    const tier = this.pendingLeg2Tier ?? this.chaiTier ?? 'boss_only';
+    this.pendingLeg2Tier = null;
+
+    if (tier === 'udhaar') {
       this.audio.playBossScold();
-    } else if (result.tier === 'vip_tray') {
+    } else if (tier === 'vip_tray') {
       this.audio.playPurchase();
       this.audio.playCupClink();
       this.spawnBurst(0, 1.5, -1.2, 0x34d399, 26);
-    } else if (result.tier === 'boss_and_me') {
+    } else if (tier === 'boss_and_me') {
       this.audio.playPurchase();
       this.audio.playCupClink();
       this.teaRushTimer = Math.max(this.teaRushTimer, 3.2);
       this.spawnBurst(0, 1.5, -1.2, 0xfacc15, 18);
     } else {
       this.audio.playPurchase();
-      this.audio.playComicAlert(false);
     }
 
-    // Launch Leg 2: Return Sprint back to PC Solution!
+    // Launch Leg 2: Return Sprint back to PC Solution collecting PC Tech Coins!
     this.leg = 'to_pc_solution';
     this.legDistance = 0;
     this.teaHitsRemaining = MAX_TEA_HITS;
     this.stumbleWarningTimer = 0;
     this.invulnerableTimer = 1.25;
-    this.customerProximity = result.pacifiesCustomers ? 0.2 : 0.48;
+    this.customerProximity = this.customersPacified ? 0.2 : 0.44;
     this.pacifiedChatterTimer = 3.8;
     this.currentLane = 1;
     this.playerX = 0;
@@ -780,42 +885,73 @@ export class TempleRunEngine {
     this.runner.root.position.set(0, 0, 0);
     this.runner.root.rotation.y = Math.PI;
     this.customerPack.root.visible = true;
+    resetCustomerPackPhysics(this.customerPack, 0, 5.2);
 
     this.resetWorldSegments();
     this.camPos.set(0, this.getGameplayChaseY(), this.getGameplayChaseZ());
     this.camLook.set(0, 1.55, -11);
+    this.lastTimestamp = performance.now();
     this.setPhase('playing');
 
-    if (result.tier === 'vip_tray') {
+    if (tier === 'vip_tray') {
       this.showBanner(
-        'VIP 5-CUP TRAY! CUSTOMERS PACIFIED!',
-        "Customers: 'Arre bhaiya, kadak chai hai! Thank you!'"
+        'FULL 5-CUP TRAY! CUSTOMERS PACIFIED!',
+        'Collect glowing PC Tech Coins for Shop & Gear!'
       );
-      this.showCallout('NO CHASE — CALM FOLLOWERS!', '#34d399');
+      this.showCallout('TECH COIN SPRINT!', '#22d3ee');
       this.audio.speakLine('Arre bhaiya, kadak chai hai!', 'happy_customer', true);
-    } else if (result.tier === 'boss_and_me') {
+    } else if (tier === 'boss_and_me') {
       this.showBanner(
         '2 CUPS! BOSS + ME MORALE BOOST!',
-        'Sipped fresh chai — sprint back fast without spilling!'
+        'Grab PC Tech Coins on the way back to PC Solution!'
       );
       this.showCallout('MORALE SPEED BOOST!', '#facc15');
-    } else if (result.tier === 'udhaar') {
+    } else if (tier === 'udhaar') {
       this.showBanner(
-        'UDHAAR CUTTING CHAI (+12s TAB!)',
-        'Tea Uncle wrote your name in the red khata — dash back!'
+        'UDHAAR CHAI (+12s PENALTY!)',
+        'Grab PC Tech Coins & dash back before Boss gets mad!'
       );
       this.showCallout('+12s KHATA PENALTY!', '#f97316');
     } else {
       this.showBanner(
-        'BOSS PRIORITY: 1 CUP ONLY!',
-        'Hold the sole cup steady — 3 hits = dramatic U-Turn!'
+        '1 CUP FOR BOSS! RETURN SPRINT!',
+        'Protect the cup & collect glowing PC Tech Coins!'
       );
       this.showCallout('THEY SPOTTED YOU!!', '#fb923c');
       this.audio.speakLine('Arre ruk bhai!', 'customer_urgent', true);
     }
 
     this.emitHud();
-    return true;
+  }
+
+  /** Called by App.tsx after /assets/aistudio/tea-shop-arrive.mp4 finishes or is skipped */
+  public completeTeaShopArrivalCutscene(): void {
+    this.waitingForMidRunCutscene = false;
+    this.lastTimestamp = performance.now();
+    this.enterTeaShopPitStop();
+  }
+
+  /** Called by App.tsx after /assets/aistudio/tea-spill-uturn.mp4 finishes or is skipped */
+  public beginUTurnAfterSpillCutscene(): void {
+    this.waitingForMidRunCutscene = false;
+    this.flyingCup.visible = false;
+    this.leg = 'to_teashop';
+    this.customLegTarget = null;
+    const diffCfg = getDifficultyConfig(this.difficulty);
+    this.legDistance = Math.floor(diffCfg.legDistance * 0.55);
+    this.teaHitsRemaining = MAX_TEA_HITS;
+    this.stumbleWarningTimer = 0;
+    this.invulnerableTimer = 1.4;
+    this.customerProximity = 0.42;
+    this.runner.root.position.set(this.playerX, 0, 0);
+    this.runner.root.rotation.y = Math.PI;
+    resetCustomerPackPhysics(this.customerPack, this.playerX, 5.2);
+    this.resetWorldSegments();
+    this.camPos.set(this.playerX * 0.5, this.getGameplayChaseY(), this.getGameplayChaseZ());
+    this.lastTimestamp = performance.now();
+    this.setPhase('playing');
+    this.showBanner('BACK TO SHARMA CHAI TAPRI!', 'Grab fresh chai before the Boss gets mad!');
+    this.emitHud();
   }
 
   public startCoinDashLoop(): void {
@@ -842,27 +978,27 @@ export class TempleRunEngine {
     this.runner.root.position.set(0, 0, 0);
     this.runner.root.rotation.y = Math.PI;
     this.customerPack.root.visible = true;
+    resetCustomerPackPhysics(this.customerPack, 0, 5.0);
 
     this.resetWorldSegments();
     this.camPos.set(0, this.getGameplayChaseY(), this.getGameplayChaseZ());
     this.camLook.set(0, 1.55, -11);
     this.setPhase('playing');
     this.audio.playAbility();
-    this.showBanner('QUICK COIN DASH LOOP!', 'Grab coins along the lane to afford fresh chai!');
+    this.showBanner('QUICK RUPEE DASH!', 'Grab ₹5 & ₹10 coins to buy fresh Tapri chai!');
     this.emitHud();
   }
 
   public startNextPhase(): void {
-    this.streetPhase += 1;
-    this.startRun(this.streetPhase, true);
+    this.startRun(this.save.difficulty, true);
   }
 
   public retryCurrentPhase(): void {
-    this.startRun(this.streetPhase, true);
+    this.startRun(this.difficulty, true);
   }
 
   public togglePause(): void {
-    if (this.phase === 'playing') {
+    if (this.phase === 'playing' && !this.waitingForMidRunCutscene) {
       this.audio.stopAllGameplayAudio();
       this.setPhase('paused');
     } else if (this.phase === 'paused') {
@@ -873,9 +1009,11 @@ export class TempleRunEngine {
   }
 
   public returnToTitle(): void {
+    this.waitingForMidRunCutscene = false;
     this.audio.stopAllGameplayAudio();
-    this.streetPhase = 1;
-    this.applyStreetPhaseLighting(1);
+    this.difficulty = this.save.difficulty ?? 'easy';
+    this.streetPhase = getDifficultyPhaseNumber(this.difficulty);
+    this.applyDifficultyScenery(this.difficulty);
     this.resetWorldSegments();
     this.positionTitleShowcase();
     this.setPhase('title');
@@ -887,7 +1025,8 @@ export class TempleRunEngine {
    * or falls back to the equipped Outfitter Shop active ability.
    */
   public triggerAbility(): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' || this.waitingForMidRunCutscene) return;
+    const gear = computeGearStats(this.save.gearLevels);
 
     // 1. Prioritize stored 3D lane Power-Up!
     if (this.storedPowerUp) {
@@ -898,18 +1037,19 @@ export class TempleRunEngine {
       this.audio.playPowerUpActivate();
 
       if (kind === 'chai_board') {
-        this.abilityActiveTimer = 6.2;
-        this.abilityActiveMax = 6.2;
+        this.abilityActiveTimer = 5.5;
+        this.abilityActiveMax = 5.5;
         this.spawnBurst(this.playerX, this.playerY + 1.1, 0, 0x34d399, 18);
-        this.showCallout('CHAI-BOARD SHIELD!', '#34d399');
+        this.showCallout('CHAI-BOARD (1-HIT SHIELD)!', '#34d399');
       } else if (kind === 'coin_magnet') {
-        this.abilityActiveTimer = 8.0;
-        this.abilityActiveMax = 8.0;
+        const dur = 7.5 + gear.activeMagnetDurationBonus;
+        this.abilityActiveTimer = dur;
+        this.abilityActiveMax = dur;
         this.spawnBurst(this.playerX, this.playerY + 1.1, 0, 0xf5c851, 18);
         this.showCallout('COIN MAGNET ACTIVE!', '#f5c851');
       } else if (kind === 'kadak_boost') {
-        this.abilityActiveTimer = 5.2;
-        this.abilityActiveMax = 5.2;
+        this.abilityActiveTimer = 4.2;
+        this.abilityActiveMax = 4.2;
         this.spawnBurst(this.playerX, this.playerY + 1.1, 0, 0xfb923c, 20);
         this.showCallout('KADAK SPEED BOOST!', '#fb923c');
       }
@@ -924,16 +1064,20 @@ export class TempleRunEngine {
 
     this.audio.unlock();
     this.activePowerUpKind = null;
-    this.abilityActiveTimer = def.durationSec;
-    this.abilityActiveMax = def.durationSec;
+    const duration =
+      def.id === 'coin_magnet'
+        ? def.durationSec + gear.activeMagnetDurationBonus
+        : def.durationSec;
+    this.abilityActiveTimer = duration;
+    this.abilityActiveMax = duration;
     this.abilityCooldown = def.cooldownSec;
     this.audio.playAbility();
     this.spawnBurst(this.playerX, this.playerY + 1.1, 0, def.accentHex, 16);
 
     if (def.id === 'tea_shield') {
-      this.showCallout('CHAI-BOARD ENGAGED!', '#34d399');
+      this.showCallout('CHAI-BOARD (1-HIT SHIELD)!', '#34d399');
     } else if (def.id === 'coin_magnet') {
-      this.showCallout('COIN VACUUM!', '#f5c851');
+      this.showCallout('3-LANE COIN MAGNET!', '#f5c851');
     } else if (def.id === 'chai_dash') {
       this.showCallout('MASALA TURBO!!', '#fb923c');
     }
@@ -1004,7 +1148,8 @@ export class TempleRunEngine {
         break;
       }
       case 'rickshaw':
-      case 'cpu_scooter': {
+      case 'cpu_scooter':
+      case 'compact_car': {
         this.showCallout('Peep-peep! Side de bhai!', isHit ? '#ef4444' : '#facc15');
         this.audio.playScooterDoubleHorn();
         this.audio.speakLine('Side de bhai!', 'customer_urgent', false);
@@ -1136,44 +1281,48 @@ export class TempleRunEngine {
     this.isSliding = false;
     this.fastDropRollTimer = 0;
 
-    const st = getStreetPhase(this.streetPhase);
     this.customerPack.root.visible = true;
     this.setPhase('teashop');
 
-    if (this.runCoins < st.chaiPrice) {
-      this.showCallout('Pehle paisa, phir chai! Pocket khali hai kya?', '#f97316');
+    if (this.leg1Rupees < CHAI_TIER_PRICES.boss_only) {
+      this.showCallout('Pehle paisa, phir chai! Udhaar chahiye?', '#f97316');
     } else {
-      this.showCallout('CUSTOMERS ARE LOOKING FOR YOU!', '#fbbf24');
+      this.showCallout('SHARMA CHAI TAPRI — ORDER FAST!', '#fbbf24');
     }
     this.emitHud();
   }
 
   private triggerDramaticFunnyUTurn(): void {
     this.refillCount += 1;
+    this.audio.stopAllGameplayAudio();
+
+    if (this.callbacks.onMidRunCutscene) {
+      this.waitingForMidRunCutscene = true;
+      this.emitHud();
+      this.callbacks.onMidRunCutscene('tea_spill_uturn');
+      return;
+    }
+
+    // Fallback if no video handler attached
     this.uturnTimer = 1.65;
     this.screenShake = 0.42;
-    this.audio.cancelSpeech();
     this.audio.playFunnyUTurn();
-
     this.flyingCup.visible = true;
     this.flyingCup.position.set(this.playerX + 0.3, this.playerY + 1.35, -0.2);
     this.flyingCupVel.set(2.2, 7.6, -4.5);
     this.spawnBurst(this.playerX, this.playerY + 1.2, -0.2, 0xf59e0b, 22);
-    this.spawnBurst(this.playerX, 0.15, 0, 0xd6bfa2, 16);
-
     this.setPhase('uturn');
-    this.showBanner('OH NO! MY CHAI SPILLED!!', '3 Hits! Pulling a dramatic U-Turn back to Sharma Chai Stall!');
-    this.showCallout('SKRRRT! U-TURN!!', '#f97316');
     this.emitHud();
   }
 
   /**
-   * Direct Ending Flow: Immediately silences all gameplay audio/voices, clears transient HUD banners,
-   * persists rewards, and transitions directly to 'stageclear' so App.tsx launches the exact mapped
-   * ending MP4 cutscene and then displays the Boss Verdict Card cleanly (zero pre-result pan/delay!).
+   * Direct Ending Flow: Immediately silences gameplay audio, persists ONLY Leg 2 PC Tech Coins
+   * + Boss Verdict Tech Coin bonus, auto-advances difficulty (Easy -> Medium -> Hard), and
+   * transitions directly to 'stageclear' so App.tsx launches the exact mapped ending MP4!
    */
   private enterStageClearAtPCSolution(): void {
     this.audio.stopAllGameplayAudio();
+    this.waitingForMidRunCutscene = false;
     this.bannerText = null;
     this.bannerSubtext = null;
     this.bannerTimer = 0;
@@ -1185,16 +1334,17 @@ export class TempleRunEngine {
     this.powerUpToastTimer = 0;
 
     const gear = computeGearStats(this.save.gearLevels);
-    const st = getStreetPhase(this.streetPhase);
+    const diffCfg = getDifficultyConfig(this.difficulty);
     const evaluation = evaluateBossVerdict({
       elapsedSec: this.elapsedSec,
-      parTimeSec: st.parTimeSec,
+      parTimeSec: diffCfg.parTimeSec,
       refillCount: this.refillCount,
       teaHitsRemaining: this.teaHitsRemaining,
       chaiTier: this.chaiTier ?? 'boss_only',
       teaCupsCollected: this.teaCupsCollected,
       streetPhase: this.streetPhase,
       teaScoreBonus: gear.teaScoreBonus,
+      difficulty: this.difficulty,
     });
 
     this.bossVerdict = evaluation.verdict;
@@ -1203,33 +1353,36 @@ export class TempleRunEngine {
     this.bossQuote = evaluation.quote;
     this.stageBonusCoins = evaluation.bonusCoins;
 
-    const totalEarnedCoins = this.runCoins + evaluation.bonusCoins;
+    // Strictly persist ONLY Leg 2 PC Tech Coins + Boss Verdict Tech Coin bonus (NEVER Leg 1 Rupees!)
+    const totalEarnedTechCoins = this.leg2TechCoins + evaluation.bonusCoins;
     const finalScore = Math.floor(this.score + evaluation.bonusCoins * 8);
     this.score = finalScore;
     this.isNewBest = finalScore > this.save.bestScore;
+    const nextDifficulty = getNextDifficulty(this.difficulty);
 
     this.callbacks.onSaveUpdate((prev) => ({
       ...prev,
-      coins: prev.coins + totalEarnedCoins,
+      coins: prev.coins + totalEarnedTechCoins,
+      difficulty: nextDifficulty,
       bestScore: Math.max(prev.bestScore, finalScore),
       bestDistance: Math.max(prev.bestDistance, Math.floor(this.totalDistance)),
-      highestPhase: Math.max(prev.highestPhase, this.streetPhase + 1),
+      highestPhase: Math.max(prev.highestPhase, getDifficultyPhaseNumber(nextDifficulty)),
       totalTeaCups: prev.totalTeaCups + this.teaCupsCollected,
     }));
 
-    // Clean quiet backdrop behind the Boss Verdict Card after the MP4 finishes
     this.positionTitleShowcase();
     this.emitHud();
     this.setPhase('stageclear');
   }
 
   /**
-   * Direct Caught Flow: Immediately silences gameplay audio/voices, clears HUD overlays,
-   * persists earned coins/score, and transitions directly to 'caught' so App.tsx immediately
-   * plays /assets/aistudio/ending-caught.mp4 followed by the Boss Verdict Card.
+   * Direct Caught Flow: Immediately silences gameplay audio, persists ONLY Leg 2 PC Tech Coins
+   * (if any were earned before being caught), and transitions directly to 'caught' so App.tsx
+   * immediately launches /assets/aistudio/ending-caught.mp4.
    */
   private enterCaughtForcedToWork(): void {
     this.audio.stopAllGameplayAudio();
+    this.waitingForMidRunCutscene = false;
     this.bannerText = null;
     this.bannerSubtext = null;
     this.bannerTimer = 0;
@@ -1249,10 +1402,10 @@ export class TempleRunEngine {
 
     const finalScore = Math.floor(this.score);
     this.isNewBest = finalScore > this.save.bestScore;
-    const savedRunCoins = this.runCoins;
+    const savedTechCoins = this.leg2TechCoins;
     this.callbacks.onSaveUpdate((prev) => ({
       ...prev,
-      coins: prev.coins + savedRunCoins,
+      coins: prev.coins + savedTechCoins,
       bestScore: Math.max(prev.bestScore, finalScore),
       bestDistance: Math.max(prev.bestDistance, Math.floor(this.totalDistance)),
       totalTeaCups: prev.totalTeaCups + this.teaCupsCollected,
@@ -1270,55 +1423,57 @@ export class TempleRunEngine {
     this.lastTimestamp = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
-    this.runAnimTime += dt;
-    this.updateParticles(dt);
+    if (!this.waitingForMidRunCutscene) {
+      this.runAnimTime += dt;
+      this.updateParticles(dt);
 
-    if (this.bannerTimer > 0) {
-      this.bannerTimer -= dt;
-      if (this.bannerTimer <= 0) {
-        this.bannerText = null;
-        this.bannerSubtext = null;
+      if (this.bannerTimer > 0) {
+        this.bannerTimer -= dt;
+        if (this.bannerTimer <= 0) {
+          this.bannerText = null;
+          this.bannerSubtext = null;
+        }
+      }
+      if (this.calloutTimer > 0) {
+        this.calloutTimer -= dt;
+        if (this.calloutTimer <= 0) {
+          this.calloutText = null;
+          this.calloutAccent = null;
+        }
+      }
+      if (this.powerUpToastTimer > 0) {
+        this.powerUpToastTimer -= dt;
+        if (this.powerUpToastTimer <= 0) {
+          this.lastPowerUpLabel = null;
+          this.lastPowerUpAccent = null;
+        }
+      }
+      if (this.obstacleCalloutCooldown > 0) {
+        this.obstacleCalloutCooldown = Math.max(0, this.obstacleCalloutCooldown - dt);
+      }
+
+      const speedRatio = Math.max(0, Math.min(1, (this.speed - 18) / 26));
+      this.audio.tick(dt, {
+        phase: this.phase,
+        speedRatio,
+        customerProximity: this.customerProximity,
+        customersPacified: this.customersPacified,
+      });
+
+      if (this.phase === 'title' || this.phase === 'stageclear' || this.phase === 'caught') {
+        this.updateTitleScene(dt);
+      } else if (this.phase === 'intro') {
+        this.updateIntroCutscene(dt);
+      } else if (this.phase === 'playing') {
+        this.updatePlaying(dt);
+      } else if (this.phase === 'teashop') {
+        this.updateTeaShopScene(dt);
+      } else if (this.phase === 'uturn') {
+        this.updateFunnyUTurnCutscene(dt);
       }
     }
-    if (this.calloutTimer > 0) {
-      this.calloutTimer -= dt;
-      if (this.calloutTimer <= 0) {
-        this.calloutText = null;
-        this.calloutAccent = null;
-      }
-    }
-    if (this.powerUpToastTimer > 0) {
-      this.powerUpToastTimer -= dt;
-      if (this.powerUpToastTimer <= 0) {
-        this.lastPowerUpLabel = null;
-        this.lastPowerUpAccent = null;
-      }
-    }
-    if (this.obstacleCalloutCooldown > 0) {
-      this.obstacleCalloutCooldown = Math.max(0, this.obstacleCalloutCooldown - dt);
-    }
 
-    const speedRatio = Math.max(0, Math.min(1, (this.speed - 18) / 26));
-    this.audio.tick(dt, {
-      phase: this.phase,
-      speedRatio,
-      customerProximity: this.customerProximity,
-      customersPacified: this.customersPacified,
-    });
-
-    if (this.phase === 'title' || this.phase === 'stageclear' || this.phase === 'caught') {
-      this.updateTitleScene(dt);
-    } else if (this.phase === 'intro') {
-      this.updateIntroCutscene(dt);
-    } else if (this.phase === 'playing') {
-      this.updatePlaying(dt);
-    } else if (this.phase === 'teashop') {
-      this.updateTeaShopScene(dt);
-    } else if (this.phase === 'uturn') {
-      this.updateFunnyUTurnCutscene(dt);
-    }
-
-    // Keep golden sky dome centered around camera & sun shadow frustum focused cleanly
+    // Keep sky dome centered around camera & sun shadow frustum focused cleanly
     this.skyDome.position.copy(this.camera.position);
     if (this.phase === 'playing') {
       this.sunLight.target.position.set(this.playerX * 0.5, 0, -10);
@@ -1424,8 +1579,7 @@ export class TempleRunEngine {
   }
 
   private updateTeaShopScene(dt: number): void {
-    const st = getStreetPhase(this.streetPhase);
-    const isEmptyPockets = this.runCoins < st.chaiPrice;
+    const isEmptyPockets = this.leg1Rupees < CHAI_TIER_PRICES.boss_only;
 
     animateRunnerRig(this.runner, {
       mode: isEmptyPockets ? 'empty_pockets' : 'idle',
@@ -1441,10 +1595,10 @@ export class TempleRunEngine {
       : Math.sin(this.runAnimTime * 1.6) * 0.16;
 
     this.teaShop.kettleSteam.forEach((puff, idx) => {
-      const cycle = (this.runAnimTime * 1.4 + idx * 0.25) % 1;
-      puff.position.y = 2.4 + cycle * 1.5;
-      puff.position.x = -1.3 + Math.sin(this.runAnimTime * 3 + idx) * 0.16;
-      const s = 0.6 + Math.sin(cycle * Math.PI) * 0.8;
+      const cycle = (this.runAnimTime * 1.4 + idx * 0.22) % 1;
+      puff.position.y = 2.48 + cycle * 1.55;
+      puff.position.x = -1.55 + Math.sin(this.runAnimTime * 3 + idx) * 0.16;
+      const s = 0.6 + Math.sin(cycle * Math.PI) * 0.85;
       puff.scale.setScalar(s);
     });
 
@@ -1537,7 +1691,7 @@ export class TempleRunEngine {
 
   private updatePlaying(dt: number): void {
     const gear = computeGearStats(this.save.gearLevels);
-    const st = getStreetPhase(this.streetPhase);
+    const diffCfg = getDifficultyConfig(this.difficulty);
 
     this.elapsedSec += dt;
     if (this.teaRushTimer > 0) this.teaRushTimer = Math.max(0, this.teaRushTimer - dt);
@@ -1578,6 +1732,7 @@ export class TempleRunEngine {
 
     const computed = computeRunnerSpeed({
       streetPhase: this.streetPhase,
+      difficulty: this.difficulty,
       teaCupsCollected: this.teaCupsCollected,
       teaRushTimer: this.teaRushTimer,
       isTurboDash: this.isTurboDashActive(),
@@ -1593,10 +1748,17 @@ export class TempleRunEngine {
     this.totalDistance += dz;
     this.score += dz * 2.1 * this.speedMultiplier * (this.isTurboDashActive() ? 2 : 1);
 
-    const activeLegTarget = this.customLegTarget ?? st.legDistance;
+    const activeLegTarget = this.customLegTarget ?? diffCfg.legDistance;
     if (this.legDistance >= activeLegTarget) {
       if (this.leg === 'to_teashop') {
-        this.enterTeaShopPitStop();
+        if (this.callbacks.onMidRunCutscene) {
+          this.audio.stopAllGameplayAudio();
+          this.waitingForMidRunCutscene = true;
+          this.emitHud();
+          this.callbacks.onMidRunCutscene('tea_arrive');
+        } else {
+          this.enterTeaShopPitStop();
+        }
       } else {
         this.enterStageClearAtPCSolution();
       }
@@ -1635,7 +1797,7 @@ export class TempleRunEngine {
 
     const hoverActive = this.isHoverboardActive();
     const boostActive = this.isTurboDashActive() || this.teaRushTimer > 0;
-    this.runner.shieldAura.visible = hoverActive || this.invulnerableTimer > 0.2;
+    this.runner.shieldAura.visible = hoverActive || this.invulnerableTimer > 0.15;
     this.runner.magnetRing.visible = this.isMagnetActive();
     this.runner.magnetRing.rotation.z = this.runAnimTime * 4;
     this.runner.dashFlame.visible = boostActive;
@@ -1677,22 +1839,113 @@ export class TempleRunEngine {
     animateNeedyCustomerPack(this.customerPack, {
       mode: this.customersPacified ? 'pacified_follow' : 'chase',
       t: this.runAnimTime,
+      dt,
       targetX: this.playerX * 0.85,
       baseZ: customerZ,
+      runSpeed: this.speed,
     });
 
-    const magnetPullRadius = this.isMagnetActive() ? 9.5 : gear.magnetRadius;
-    const isInvincible = hoverActive || this.isTurboDashActive() || this.invulnerableTimer > 0;
+    // STRICT COIN MAGNET GATE: coins NEVER auto-pull unless Coin Magnet timer is actively > 0!
+    const magnetActive = this.isMagnetActive();
+    const magnetPullRadius = magnetActive ? gear.activeMagnetRadius : 0;
+    // Only Masala Turbo Dash & short post-hit i-frames are invincible; Chai-Board absorbs 1 hit then shatters!
+    const isInvincible = this.isTurboDashActive() || this.invulnerableTimer > 0;
 
+    // Advance segments first so world-Z positions are coherent for cross-segment braking checks
     for (const seg of this.segments) {
       seg.group.position.z += dz;
+    }
 
+    // Build flat obstacle list for zero-clipping forward-lane braking & chaser knockback checks
+    const laneObstacles: Array<{ seg: SegmentRecord; obs: ActiveObstacle; worldZ: number }> = [];
+    for (const seg of this.segments) {
+      for (const obs of seg.obstacles) {
+        if (!obs.hit && obs.mesh.visible) {
+          laneObstacles.push({ seg, obs, worldZ: seg.group.position.z + obs.localZ });
+        }
+      }
+    }
+
+    for (const seg of this.segments) {
       for (const obs of seg.obstacles) {
         if (obs.isMovingVehicle && !obs.hit) {
-          obs.localZ += st.trafficSpeed * dt;
+          const myWorldZ = seg.group.position.z + obs.localZ;
+          // Scan ahead in the same lane (traveling toward +Z) to prevent ANY vehicle/obstacle clipping!
+          let minGapAhead = Infinity;
+          for (const other of laneObstacles) {
+            if (other.obs === obs || other.obs.lane !== obs.lane) continue;
+            if (other.worldZ > myWorldZ) {
+              const bumperGap =
+                other.worldZ - other.obs.halfDepth - (myWorldZ + obs.halfDepth);
+              if (bumperGap < minGapAhead) {
+                minGapAhead = bumperGap;
+              }
+            }
+          }
+
+          if (minGapAhead < 5.5) {
+            obs.braking = true;
+            obs.currentTrafficSpeed =
+              minGapAhead <= 1.25
+                ? 0
+                : Math.max(0, obs.currentTrafficSpeed - 36 * dt);
+            if (obs.brakeLights) obs.brakeLights.visible = true;
+            if (!obs.brakeHornPlayed && myWorldZ > -44 && myWorldZ < 6) {
+              obs.brakeHornPlayed = true;
+              this.audio.playVehicleBrakeHorn();
+            }
+          } else {
+            obs.braking = false;
+            obs.currentTrafficSpeed = THREE.MathUtils.damp(
+              obs.currentTrafficSpeed,
+              diffCfg.trafficSpeed,
+              4.2,
+              dt
+            );
+            if (obs.brakeLights) obs.brakeLights.visible = false;
+          }
+
+          obs.localZ += obs.currentTrafficSpeed * dt;
           obs.mesh.position.z = obs.localZ;
         }
+
         const worldZ = seg.group.position.z + obs.localZ;
+
+        // Subtle procedural doppler whoosh + horn blip when oncoming vehicle passes close to player!
+        if (
+          obs.isMovingVehicle &&
+          !obs.hit &&
+          !obs.passByPlayed &&
+          worldZ > -1.0 &&
+          worldZ < 2.4 &&
+          Math.abs(this.playerX - LANE_X[obs.lane]) < 3.6
+        ) {
+          obs.passByPlayed = true;
+          this.audio.playVehiclePassBy(this.speed / 22);
+        }
+
+        // Physical chaser collision: oncoming traffic & heavy street barriers knock chasers flying!
+        if (
+          !obs.hit &&
+          !this.customersPacified &&
+          (obs.isMovingVehicle || isHeavyImpactObstacle(obs.kind) || obs.kind === 'printer_boxes' || obs.kind === 'monitor_carriers') &&
+          worldZ > 0.8 &&
+          worldZ < 9.5
+        ) {
+          const obsX = LANE_X[obs.lane];
+          for (const chaser of this.customerPack.members) {
+            if (chaser.status !== 'chasing') continue;
+            if (
+              Math.abs(worldZ - chaser.worldZ) < obs.halfDepth + 0.65 &&
+              Math.abs(obsX - chaser.worldX) < 1.05
+            ) {
+              knockOutChaser(chaser, chaser.worldX >= obsX ? 1 : -1);
+              this.audio.playChaserTumble();
+              this.spawnBurst(chaser.worldX, 1.15, chaser.worldZ, 0xfef08a, 10);
+              this.showCallout('CUSTOMER WIPED OUT!!', '#facc15');
+            }
+          }
+        }
 
         if (
           !obs.hit &&
@@ -1720,8 +1973,8 @@ export class TempleRunEngine {
           });
           if (hit) {
             obs.hit = true;
-            this.handleObstacleImpact(obs, isInvincible);
-            if (this.phase !== 'playing') return;
+            this.handleObstacleImpact(obs, isInvincible, hoverActive);
+            if (this.phase !== 'playing' || this.waitingForMidRunCutscene) return;
           }
         }
       }
@@ -1738,7 +1991,8 @@ export class TempleRunEngine {
         const distZ = -worldZ;
         const distSq = dx * dx + dy * dy + distZ * distZ;
 
-        if (pickup.type === 'coin' && distSq < magnetPullRadius * magnetPullRadius) {
+        // STRICT MAGNET FIX: ONLY pull coins when active Coin Magnet timer > 0!
+        if (pickup.type === 'coin' && magnetActive && distSq < magnetPullRadius * magnetPullRadius) {
           pickup.mesh.position.x = THREE.MathUtils.damp(
             pickup.mesh.position.x,
             this.playerX,
@@ -1765,26 +2019,50 @@ export class TempleRunEngine {
         const nx = this.playerX - pickup.mesh.position.x;
         const ny = this.playerY + 1.0 - pickup.mesh.position.y;
         const nz = -(seg.group.position.z + pickup.mesh.position.z);
-        if (nx * nx + ny * ny + nz * nz < 1.42 * 1.42) {
+
+        // Strict tight non-magnet pickup hitbox (~1.18m) so dodging a lane cleanly avoids the coin!
+        const pickupHit = magnetActive
+          ? nx * nx + ny * ny + nz * nz < 1.38 * 1.38
+          : Math.abs(nx) < 1.06 &&
+            Math.abs(ny) < 1.15 &&
+            Math.abs(nz) < 1.15 &&
+            nx * nx + ny * ny + nz * nz < 1.2 * 1.2;
+
+        if (pickupHit) {
           pickup.collected = true;
           pickup.mesh.visible = false;
           if (pickup.type === 'coin') {
-            this.runCoins += 1;
             this.coinCombo += 1;
             this.coinComboTimer = 1.4;
             this.score += gear.coinPointValue * this.speedMultiplier;
-            this.audio.playCoin(this.coinCombo);
-            this.spawnBurst(this.playerX, this.playerY + 1.05, 0, 0xfacc15, 6);
 
-            if (
-              this.leg === 'to_teashop' &&
-              !this.chaiMoneyReadyTriggered &&
-              this.runCoins >= st.chaiPrice
-            ) {
-              this.chaiMoneyReadyTriggered = true;
-              this.audio.playChaiMoneyReady();
-              this.spawnBurst(this.playerX, this.playerY + 1.5, 0, 0x34d399, 18);
-              this.showCallout('CHAI MONEY READY!', '#34d399');
+            if (this.leg === 'to_teashop' && pickup.currencyKind !== 'tech_coin') {
+              const val = pickup.currencyValue ?? 5;
+              this.leg1Rupees += val;
+              this.audio.playCoin(this.coinCombo);
+              this.spawnBurst(
+                this.playerX,
+                this.playerY + 1.05,
+                0,
+                val >= 10 ? 0xfde047 : 0xe2e8f0,
+                val >= 10 ? 10 : 6
+              );
+              if (val >= 10) {
+                this.showCallout('+₹10 BONUS!', '#fde047');
+              }
+
+              if (!this.chaiMoneyReadyTriggered && this.leg1Rupees >= CHAI_TIER_PRICES.boss_only) {
+                this.chaiMoneyReadyTriggered = true;
+                this.audio.playChaiMoneyReady();
+                this.spawnBurst(this.playerX, this.playerY + 1.5, 0, 0x34d399, 18);
+                this.showCallout('₹10 CHAI MONEY READY!', '#34d399');
+              }
+            } else {
+              // Leg 2: PC Tech Coins (persisted to Shop & Gear bank!)
+              const val = pickup.currencyValue ?? 1;
+              this.leg2TechCoins += val;
+              this.audio.playTechCoin(this.coinCombo);
+              this.spawnBurst(this.playerX, this.playerY + 1.05, 0, 0x22d3ee, 7);
             }
           } else if (pickup.type === 'powerup' && pickup.powerUpKind) {
             this.collectLanePowerUp(pickup.powerUpKind, gear);
@@ -1836,7 +2114,6 @@ export class TempleRunEngine {
     this.score += Math.round(150 * this.speedMultiplier);
 
     if (kind === 'extra_tea') {
-      // Instant Tea Restore! Restores +1 tea hit on Leg 2 + instant Tea Rush boost
       if (this.leg === 'to_pc_solution') {
         this.teaHitsRemaining = Math.min(MAX_TEA_HITS, this.teaHitsRemaining + 1);
       }
@@ -1849,11 +2126,10 @@ export class TempleRunEngine {
       return;
     }
 
-    // Store in bottom-right slot for tap-to-use!
     this.storedPowerUp = kind;
     if (kind === 'chai_board') {
       this.spawnBurst(this.playerX, this.playerY + 1.2, 0, 0x34d399, 16);
-      this.showPowerUpToast('CHAI-BOARD STORED! TAP TO USE', '#34d399');
+      this.showPowerUpToast('1-HIT CHAI-BOARD STORED! TAP TO USE', '#34d399');
     } else if (kind === 'coin_magnet') {
       this.spawnBurst(this.playerX, this.playerY + 1.2, 0, 0xf5c851, 16);
       this.showPowerUpToast('COIN MAGNET STORED! TAP TO USE', '#f5c851');
@@ -1864,7 +2140,24 @@ export class TempleRunEngine {
     this.emitHud();
   }
 
-  private handleObstacleImpact(obs: ActiveObstacle, isInvincible: boolean): void {
+  private handleObstacleImpact(
+    obs: ActiveObstacle,
+    isInvincible: boolean,
+    hoverActive: boolean
+  ): void {
+    // Active Chai-Board Hoverboard absorbs strictly 1 hit, shatters immediately, and grants 1.2s i-frames!
+    if (hoverActive && !isInvincible) {
+      obs.mesh.visible = false;
+      this.abilityActiveTimer = 0;
+      this.activePowerUpKind = null;
+      this.invulnerableTimer = 1.2;
+      this.screenShake = 0.28;
+      this.audio.playShieldShatter();
+      this.spawnBurst(this.playerX, 1.15, 0, 0x34d399, 20);
+      this.showCallout('CHAI-BOARD SHATTERED! 1.2s SAFE', '#34d399');
+      return;
+    }
+
     const resolution = resolveStreetHit({
       leg: this.leg,
       isInvincible,
@@ -1873,6 +2166,7 @@ export class TempleRunEngine {
       stumbleWarning: this.stumbleWarningTimer > 0,
       secondWindAvailable: this.secondWindAvailable,
       customersPacified: this.customersPacified,
+      obstacleKind: obs.kind,
     });
 
     this.shields = resolution.remainingShields;
@@ -1887,25 +2181,25 @@ export class TempleRunEngine {
       obs.mesh.visible = false;
       this.screenShake = 0.22;
       this.score += 75 * this.speedMultiplier;
-      this.audio.playShieldSmash();
-      this.spawnBurst(LANE_X[obs.lane], 1.1, 0, 0x34d399, 16);
-      this.showCallout('SMASHED! +75', '#34d399');
+      this.audio.playShieldShatter();
+      this.spawnBurst(LANE_X[obs.lane], 1.1, 0, 0xfb923c, 16);
+      this.showCallout('TURBO SMASH! +75', '#fb923c');
       return;
     }
 
     if (resolution.outcome === 'shield_absorbed') {
       obs.mesh.visible = false;
-      this.invulnerableTimer = 1.25;
+      this.invulnerableTimer = 1.2;
       this.screenShake = 0.28;
-      this.audio.playShieldSmash();
-      this.spawnBurst(this.playerX, 1.15, 0, 0x34d399, 18);
-      this.showCallout('SHIELD SAVED YOU!', '#34d399');
+      this.audio.playShieldShatter();
+      this.spawnBurst(this.playerX, 1.15, 0, 0x34d399, 20);
+      this.showCallout('SHIELD SHATTERED! (1 HIT)', '#34d399');
       return;
     }
 
     if (resolution.outcome === 'second_wind') {
       obs.mesh.visible = false;
-      this.invulnerableTimer = 2.4;
+      this.invulnerableTimer = 2.2;
       this.stumbleWarningTimer = 0;
       this.screenShake = 0.35;
       this.audio.playAbility();
@@ -1923,7 +2217,7 @@ export class TempleRunEngine {
     if (resolution.outcome === 'tea_spill_hit') {
       obs.mesh.visible = false;
       this.stumbleWarningTimer = this.customersPacified ? 0 : 4.5;
-      this.invulnerableTimer = 0.95;
+      this.invulnerableTimer = 1.05;
       this.screenShake = 0.34;
       this.audio.playTeaSpillHit();
       this.triggerObstacleComedy(obs.kind, true);
@@ -2026,23 +2320,30 @@ export class TempleRunEngine {
   }
 
   private emitHud(): void {
-    const st = getStreetPhase(this.streetPhase);
+    const diffCfg = getDifficultyConfig(this.difficulty);
     const taste = resolveTeaTasteTier(this.teaCupsCollected);
-    const activeTarget = this.customLegTarget ?? st.legDistance;
+    const activeTarget = this.customLegTarget ?? diffCfg.legDistance;
+    const activeCurrencyCount =
+      this.leg === 'to_teashop' ? this.leg1Rupees : this.leg2TechCoins;
     this.callbacks.onStatsChange({
       score: Math.floor(this.score),
       distance: Math.floor(this.totalDistance),
+      difficulty: this.difficulty,
+      difficultyLabel: diffCfg.label,
+      sceneryName: diffCfg.sceneryName,
       streetPhase: this.streetPhase,
-      streetName: st.name,
+      streetName: diffCfg.sceneryName,
       leg: this.leg,
       legDistance: Math.floor(this.legDistance),
       legTargetDistance: activeTarget,
       legProgress: Math.min(1, Math.max(0, this.legDistance / activeTarget)),
-      coinsCollected: this.runCoins,
-      totalCoinsAvailable: this.runCoins + this.save.coins,
-      chaiPrice: st.chaiPrice,
-      tierPrices: getChaiTierPrices(st.chaiPrice),
-      chaiMoneyReady: this.runCoins >= st.chaiPrice,
+      leg1Rupees: this.leg1Rupees,
+      leg2TechCoins: this.leg2TechCoins,
+      coinsCollected: activeCurrencyCount,
+      totalCoinsAvailable: this.leg2TechCoins + this.save.coins,
+      chaiPrice: CHAI_TIER_PRICES.boss_only,
+      tierPrices: getChaiTierPrices(),
+      chaiMoneyReady: this.leg1Rupees >= CHAI_TIER_PRICES.boss_only,
       chaiTier: this.chaiTier,
       customersPacified: this.customersPacified,
       inCoinDashLoop: this.inCoinDashLoop,
@@ -2054,7 +2355,7 @@ export class TempleRunEngine {
       maxTeaHits: MAX_TEA_HITS,
       refillCount: this.refillCount,
       elapsedSec: this.elapsedSec,
-      parTimeSec: st.parTimeSec,
+      parTimeSec: diffCfg.parTimeSec,
       speed: this.speed,
       speedMultiplier: this.speedMultiplier,
       teaRushTimer: this.teaRushTimer,
@@ -2088,6 +2389,7 @@ export class TempleRunEngine {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     this.audio.unlock();
+    if (this.waitingForMidRunCutscene) return;
     if (this.phase === 'playing') {
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
         e.preventDefault();
@@ -2113,13 +2415,12 @@ export class TempleRunEngine {
       this.togglePause();
     } else if (this.phase === 'teashop' && (e.code === 'Enter' || e.code === 'Space')) {
       e.preventDefault();
-      const st = getStreetPhase(this.streetPhase);
-      const prices = getChaiTierPrices(st.chaiPrice);
-      if (this.runCoins >= prices.vip_tray) {
+      const prices = getChaiTierPrices();
+      if (this.leg1Rupees >= prices.vip_tray) {
         this.selectChaiTierAndReturn('vip_tray');
-      } else if (this.runCoins >= prices.boss_and_me) {
+      } else if (this.leg1Rupees >= prices.boss_and_me) {
         this.selectChaiTierAndReturn('boss_and_me');
-      } else if (this.runCoins >= prices.boss_only) {
+      } else if (this.leg1Rupees >= prices.boss_only) {
         this.selectChaiTierAndReturn('boss_only');
       } else {
         this.selectChaiTierAndReturn('udhaar');

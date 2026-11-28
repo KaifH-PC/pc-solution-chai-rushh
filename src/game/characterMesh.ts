@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BOSS_PROFILE, ChaiTier, CharacterProfile, SkinDefinition } from './types';
+import { createChaserBadgeTexture } from './textures';
 
 export type RunnerAnimMode =
   | 'idle'
@@ -77,6 +78,8 @@ export interface BossRig {
   faceMaterial: THREE.MeshStandardMaterial;
 }
 
+export type ChaserDynamicState = 'chasing' | 'tumbling' | 'sidewalk_enter';
+
 export interface NeedyCustomerMember {
   root: THREE.Group;
   bodyPivot: THREE.Group;
@@ -86,9 +89,23 @@ export interface NeedyCustomerMember {
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   chaiCup: THREE.Group;
+  badgeSprite: THREE.Sprite;
+  dustPuff: THREE.Mesh;
   baseOffsetX: number;
   baseOffsetZ: number;
   phaseOffset: number;
+  // Dynamic street chase & traffic knockback physics
+  status: ChaserDynamicState;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotX: number;
+  rotZ: number;
+  respawnTimer: number;
+  sidewalkSide: -1 | 1;
 }
 
 export interface NeedyCustomerPack {
@@ -1213,7 +1230,11 @@ export function animateBossRig(rig: BossRig, mode: BossAnimMode, t: number): voi
   rig.headGroup.rotation.y = Math.sin(t * 1.2) * 0.18;
 }
 
-/** Pack of 3 Needy Customers with grounded contact shadows and expressive chasing animations */
+/**
+ * Pack of 3 Expressive Chasing Customers with handheld tech props (BSOD laptop, jammed printer,
+ * cracked glowing smartphone), floating overhead 3D sprite badges (💻!, 🖨️!, 💢), footstep dust puffs,
+ * physical traffic knockback tumbling, and continuous sidewalk relay entries.
+ */
 export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): NeedyCustomerPack {
   const root = new THREE.Group();
   const configs = [
@@ -1221,9 +1242,11 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
       shirt: 0x2563eb,
       pants: 0x1e293b,
       skin: 0xc28a62,
-      offsetX: -1.12,
+      offsetX: -1.16,
       offsetZ: 0.45,
       prop: 'laptop',
+      badge: '💻!' as const,
+      badgeAccent: '#2563eb',
       phase: 0,
     },
     {
@@ -1233,20 +1256,32 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
       offsetX: 0.0,
       offsetZ: 0.0,
       prop: 'printer',
+      badge: '🖨️!' as const,
+      badgeAccent: '#ea580c',
       phase: 1.9,
     },
     {
       shirt: 0x7c3aed,
       pants: 0x1f2937,
       skin: 0xc99268,
-      offsetX: 1.12,
+      offsetX: 1.16,
       offsetZ: 0.55,
-      prop: 'router',
+      prop: 'phone',
+      badge: '💢' as const,
+      badgeAccent: '#dc2626',
       phase: 3.7,
     },
   ] as const;
 
-  const members: NeedyCustomerMember[] = configs.map((cfg) => {
+  const dustGeo = new THREE.SphereGeometry(0.18, 8, 8);
+  const dustMat = new THREE.MeshBasicMaterial({
+    color: 0xe8d5b8,
+    transparent: true,
+    opacity: 0.52,
+    depthWrite: false,
+  });
+
+  const members: NeedyCustomerMember[] = configs.map((cfg, idx) => {
     const mRoot = new THREE.Group();
     const bodyPivot = new THREE.Group();
     mRoot.add(bodyPivot);
@@ -1256,7 +1291,11 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
     const pantsMat = new THREE.MeshStandardMaterial({ color: cfg.pants, roughness: 0.8 });
     const hairMat = new THREE.MeshStandardMaterial({ color: 0x1a1715, roughness: 0.85 });
 
-    mRoot.add(makeGroundShadowBlob(0.52, contactShadowMap));
+    mRoot.add(makeGroundShadowBlob(0.54, contactShadowMap));
+
+    const dustPuff = new THREE.Mesh(dustGeo, dustMat.clone());
+    dustPuff.position.set(0, 0.14, 0.36);
+    mRoot.add(dustPuff);
 
     const torso = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.62, 0.28), shirtMat);
     torso.position.y = 1.22;
@@ -1289,11 +1328,24 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
       headGroup.add(pupil);
     }
     const mouth = new THREE.Mesh(
-      new THREE.CircleGeometry(0.052, 12),
+      new THREE.CircleGeometry(0.056, 12),
       new THREE.MeshBasicMaterial({ color: 0x6b1414 })
     );
     mouth.position.set(0, -0.08, 0.215);
     headGroup.add(mouth);
+
+    // Floating crisp overhead 3D sprite badge (💻!, 🖨️!, 💢)
+    const badgeTex = createChaserBadgeTexture(cfg.badge, cfg.badgeAccent);
+    const badgeSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: badgeTex,
+        transparent: true,
+        depthTest: false,
+      })
+    );
+    badgeSprite.scale.set(0.48, 0.48, 1);
+    badgeSprite.position.set(0, 2.28, 0);
+    bodyPivot.add(badgeSprite);
 
     const makeLimb = (x: number, y: number, w: number, h: number, mat: THREE.Material) => {
       const g = new THREE.Group();
@@ -1318,45 +1370,52 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
 
     if (cfg.prop === 'laptop') {
       const base = new THREE.Mesh(
-        new THREE.BoxGeometry(0.42, 0.04, 0.3),
+        new THREE.BoxGeometry(0.44, 0.04, 0.3),
         new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.35 })
       );
       base.position.set(0, -0.52, 0.14);
       const screen = new THREE.Mesh(
-        new THREE.BoxGeometry(0.42, 0.3, 0.03),
+        new THREE.BoxGeometry(0.44, 0.32, 0.03),
         new THREE.MeshStandardMaterial({
           color: 0x1d4ed8,
           emissive: 0x2563eb,
-          emissiveIntensity: 0.9,
+          emissiveIntensity: 0.95,
         })
       );
       screen.position.set(0, -0.37, 0.0);
       rightArm.add(base, screen);
     } else if (cfg.prop === 'printer') {
       const box = new THREE.Mesh(
-        new THREE.BoxGeometry(0.44, 0.28, 0.34),
+        new THREE.BoxGeometry(0.46, 0.28, 0.34),
         new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4 })
       );
       box.position.set(0, -0.48, 0.18);
       const paperJam = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.22, 0.03),
+        new THREE.BoxGeometry(0.24, 0.24, 0.03),
         new THREE.MeshBasicMaterial({ color: 0xffffff })
       );
-      paperJam.position.set(0, -0.28, 0.2);
-      paperJam.rotation.z = 0.25;
+      paperJam.position.set(0, -0.27, 0.2);
+      paperJam.rotation.z = 0.28;
       rightArm.add(box, paperJam);
     } else {
-      const router = new THREE.Mesh(
-        new THREE.BoxGeometry(0.32, 0.09, 0.22),
-        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35 })
+      // Cracked glowing smartphone held up angrily!
+      const phoneBody = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.32, 0.04),
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3, metalness: 0.5 })
       );
-      router.position.set(0, -0.5, 0.12);
-      const redBlink = new THREE.Mesh(
-        new THREE.SphereGeometry(0.04, 8, 8),
+      phoneBody.position.set(0, -0.46, 0.14);
+      const phoneScreen = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.15, 0.27),
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+      );
+      phoneScreen.position.set(0, -0.46, 0.165);
+      const crack = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.025, 0.01),
         new THREE.MeshBasicMaterial({ color: 0xef4444 })
       );
-      redBlink.position.set(0.08, -0.45, 0.22);
-      rightArm.add(router, redBlink);
+      crack.position.set(0, -0.45, 0.17);
+      crack.rotation.z = 0.65;
+      rightArm.add(phoneBody, phoneScreen, crack);
     }
 
     mRoot.position.set(cfg.offsetX, 0, cfg.offsetZ);
@@ -1371,13 +1430,82 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
       leftLeg,
       rightLeg,
       chaiCup,
+      badgeSprite,
+      dustPuff,
       baseOffsetX: cfg.offsetX,
       baseOffsetZ: cfg.offsetZ,
       phaseOffset: cfg.phase,
+      status: 'chasing',
+      worldX: cfg.offsetX,
+      worldY: 0,
+      worldZ: 4.5 + cfg.offsetZ,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rotX: 0,
+      rotZ: 0,
+      respawnTimer: 0,
+      sidewalkSide: idx % 2 === 0 ? -1 : 1,
     };
   });
 
   return { root, members };
+}
+
+/** Resets all 3 chasers cleanly behind the player at run start or leg transition */
+export function resetCustomerPackPhysics(
+  pack: NeedyCustomerPack,
+  targetX: number,
+  baseZ: number
+): void {
+  pack.members.forEach((m, idx) => {
+    m.status = 'chasing';
+    m.worldX = targetX + m.baseOffsetX;
+    m.worldY = 0;
+    m.worldZ = baseZ + m.baseOffsetZ;
+    m.vx = 0;
+    m.vy = 0;
+    m.vz = 0;
+    m.rotX = 0;
+    m.rotZ = 0;
+    m.respawnTimer = 0;
+    m.sidewalkSide = idx % 2 === 0 ? -1 : 1;
+    m.root.visible = true;
+    m.root.position.set(m.worldX, 0, m.worldZ);
+    m.bodyPivot.rotation.set(0, 0, 0);
+  });
+}
+
+/** Knocks a chaser tumbling hilariously backward out of the chase when hit by traffic/barrier */
+export function knockOutChaser(member: NeedyCustomerMember, pushDirX = 1): void {
+  if (member.status === 'tumbling') return;
+  member.status = 'tumbling';
+  member.vy = 6.6 + Math.random() * 1.8;
+  member.vz = 11.5 + Math.random() * 4.0; // flies backward away from player!
+  member.vx = (pushDirX >= 0 ? 1 : -1) * (2.6 + Math.random() * 2.4);
+  member.rotX = 0;
+  member.rotZ = 0;
+  member.respawnTimer = 1.65 + Math.random() * 0.9;
+}
+
+/** Spawns a fresh angry customer leaping off the flanking sidewalk ahead to join the chase */
+export function spawnSidewalkRelayChaser(
+  member: NeedyCustomerMember,
+  side?: -1 | 1
+): void {
+  const s: -1 | 1 = side ?? (Math.random() < 0.5 ? -1 : 1);
+  member.status = 'sidewalk_enter';
+  member.sidewalkSide = s;
+  member.worldX = s * 5.65;
+  member.worldY = 0.26;
+  member.worldZ = -18 - Math.random() * 10;
+  member.vx = 0;
+  member.vy = 0;
+  member.vz = 0;
+  member.rotX = 0;
+  member.rotZ = 0;
+  member.root.visible = true;
+  member.bodyPivot.rotation.set(0, 0, 0);
 }
 
 export function animateNeedyCustomerPack(
@@ -1385,11 +1513,13 @@ export function animateNeedyCustomerPack(
   opts: {
     mode: CustomerPackMode;
     t: number;
+    dt?: number;
     targetX: number;
     baseZ: number;
+    runSpeed?: number;
   }
 ): void {
-  const { mode, t, targetX, baseZ } = opts;
+  const { mode, t, dt = 0.016, targetX, baseZ, runSpeed = 20 } = opts;
   if (mode === 'hidden') {
     pack.root.visible = false;
     return;
@@ -1400,9 +1530,13 @@ export function animateNeedyCustomerPack(
 
   pack.members.forEach((m, idx) => {
     m.chaiCup.visible = hasChai;
-    const ph = t * 15 + m.phaseOffset;
+    const ph = t * 17.5 + m.phaseOffset;
 
     if (mode === 'vip_sip_party') {
+      m.root.visible = true;
+      m.badgeSprite.visible = false;
+      m.dustPuff.visible = false;
+      m.bodyPivot.rotation.set(0, 0, 0);
       const sip = Math.sin(t * 2.5 + idx * 1.4);
       m.root.rotation.y = idx === 0 ? 0.35 : idx === 2 ? -0.35 : 0;
       m.bodyPivot.position.y = Math.abs(Math.sin(t * 3 + idx)) * 0.04;
@@ -1415,6 +1549,10 @@ export function animateNeedyCustomerPack(
     }
 
     if (mode === 'jealous_peek') {
+      m.root.visible = true;
+      m.badgeSprite.visible = true;
+      m.dustPuff.visible = false;
+      m.bodyPivot.rotation.set(0, 0, 0);
       m.root.rotation.y = 0.55;
       m.bodyPivot.position.y = 0;
       m.headGroup.rotation.y = -0.35 + Math.sin(t * 2.5 + idx) * 0.15;
@@ -1426,13 +1564,16 @@ export function animateNeedyCustomerPack(
     }
 
     if (mode === 'pacified_follow') {
+      m.root.visible = true;
+      m.badgeSprite.visible = false;
+      m.dustPuff.visible = false;
+      m.bodyPivot.rotation.set(0, 0, 0);
       const calmPh = t * 9.5 + m.phaseOffset;
       const stride = Math.sin(calmPh);
-      m.root.position.set(
-        targetX + m.baseOffsetX * 1.15 + Math.sin(t * 2 + idx) * 0.2,
-        0,
-        baseZ + m.baseOffsetZ
-      );
+      m.worldX = targetX + m.baseOffsetX * 1.15 + Math.sin(t * 2 + idx) * 0.2;
+      m.worldY = 0;
+      m.worldZ = baseZ + m.baseOffsetZ;
+      m.root.position.set(m.worldX, 0, m.worldZ);
       m.root.rotation.y = Math.PI;
       m.bodyPivot.position.y = Math.abs(Math.cos(calmPh)) * 0.06;
       m.headGroup.rotation.y = Math.sin(t * 2.8 + idx) * 0.14;
@@ -1444,6 +1585,10 @@ export function animateNeedyCustomerPack(
     }
 
     if (mode === 'search_confused') {
+      m.root.visible = true;
+      m.badgeSprite.visible = true;
+      m.dustPuff.visible = false;
+      m.bodyPivot.rotation.set(0, 0, 0);
       m.root.position.set(
         targetX + m.baseOffsetX * 1.45 + Math.sin(t * 2.1 + idx * 2) * 0.55,
         0,
@@ -1459,36 +1604,109 @@ export function animateNeedyCustomerPack(
       return;
     }
 
-    if (mode === 'overshoot_uturn') {
-      m.root.rotation.y = Math.PI + Math.sin(t * 14 + idx) * 0.45;
-      m.bodyPivot.position.y = Math.abs(Math.sin(t * 18 + idx)) * 0.16;
-      m.leftArm.rotation.set(-2.5, 0, 0.4);
-      m.rightArm.rotation.set(-2.6, 0, -0.4);
-      m.leftLeg.rotation.set(Math.sin(t * 20 + idx) * 0.9, 0, 0);
-      m.rightLeg.rotation.set(-Math.sin(t * 20 + idx) * 0.9, 0, 0);
+    if (mode === 'overshoot_uturn' || mode === 'point_demanding') {
+      m.root.visible = true;
+      m.badgeSprite.visible = true;
+      m.dustPuff.visible = false;
+      m.bodyPivot.rotation.set(0, 0, 0);
+      m.root.rotation.y = mode === 'overshoot_uturn' ? Math.PI + Math.sin(t * 14 + idx) * 0.45 : idx === 0 ? 0.5 : idx === 2 ? -0.5 : 0;
+      m.bodyPivot.position.y = Math.abs(Math.sin(t * 14 + idx)) * 0.12;
+      m.leftArm.rotation.set(-2.2, 0, 0.38);
+      m.rightArm.rotation.set(-2.3, 0, -0.38);
+      m.leftLeg.rotation.set(mode === 'overshoot_uturn' ? Math.sin(t * 20 + idx) * 0.9 : 0, 0, 0);
+      m.rightLeg.rotation.set(mode === 'overshoot_uturn' ? -Math.sin(t * 20 + idx) * 0.9 : 0, 0, 0);
       return;
     }
 
-    if (mode === 'point_demanding') {
-      m.root.rotation.y = idx === 0 ? 0.5 : idx === 2 ? -0.5 : 0;
-      m.bodyPivot.position.y = Math.abs(Math.sin(t * 6 + idx)) * 0.05;
-      m.leftArm.rotation.set(-1.2 + Math.sin(t * 8 + idx) * 0.25, 0, 0.2);
-      m.rightArm.rotation.set(-1.55 + Math.cos(t * 9 + idx) * 0.2, 0, -0.2);
-      m.leftLeg.rotation.set(0, 0, 0);
-      m.rightLeg.rotation.set(0, 0, 0);
+    // === ACTIVE CHASE MODE WITH PHYSICAL KNOCKBACK & SIDEWALK RELAY ===
+    m.badgeSprite.visible = true;
+    m.badgeSprite.position.y = 2.28 + Math.sin(t * 8 + m.phaseOffset) * 0.08;
+
+    if (m.status === 'tumbling') {
+      // Hilarious flying tumble backward after colliding with oncoming traffic or heavy barrier!
+      m.worldX += m.vx * dt;
+      m.worldZ += m.vz * dt;
+      m.vy -= 22.0 * dt;
+      m.worldY += m.vy * dt;
+      if (m.worldY < 0) {
+        m.worldY = 0;
+        m.vy = Math.abs(m.vy) * 0.38;
+        m.vx *= 0.72;
+      }
+      m.rotX += 9.5 * dt;
+      m.rotZ += (m.vx >= 0 ? -1 : 1) * 7.8 * dt;
+      m.root.position.set(m.worldX, m.worldY, m.worldZ);
+      m.bodyPivot.rotation.set(m.rotX, 0, m.rotZ);
+      m.bodyPivot.position.y = 0.5;
+      m.leftArm.rotation.set(-2.6, 0, 0.8);
+      m.rightArm.rotation.set(-2.6, 0, -0.8);
+      m.leftLeg.rotation.set(0.9, 0, 0.35);
+      m.rightLeg.rotation.set(-0.9, 0, -0.35);
+      m.dustPuff.visible = false;
+
+      m.respawnTimer -= dt;
+      if (m.respawnTimer <= 0 || m.worldZ > 15) {
+        spawnSidewalkRelayChaser(m);
+      }
       return;
     }
 
-    // Lively frantic chasing sprint with energetic arm waving!
-    const swayX = Math.sin(t * 4.2 + m.phaseOffset) * 0.26;
-    m.root.position.set(targetX + m.baseOffsetX + swayX, 0, baseZ + m.baseOffsetZ);
+    if (m.status === 'sidewalk_enter') {
+      // Fresh angry customer leaps off flanking sidewalk ahead and merges into the chase behind the player!
+      m.worldZ += runSpeed * 0.72 * dt;
+      const desiredX = THREE.MathUtils.clamp(targetX + m.baseOffsetX, -3.5, 3.5);
+      m.worldX = THREE.MathUtils.lerp(m.worldX, desiredX, Math.min(1, dt * 3.8));
+      m.worldY = Math.max(0, m.worldY - dt * 1.4);
+      m.root.position.set(m.worldX, m.worldY, m.worldZ);
+      // Face toward road & then pivot to chase behind runner
+      const inwardAngle = m.sidewalkSide > 0 ? -Math.PI * 0.65 : Math.PI * 0.65;
+      m.root.rotation.y = m.worldZ > -2 ? Math.PI : inwardAngle;
+      m.bodyPivot.rotation.set(0, 0, 0);
+
+      const stride = Math.sin(ph * 1.12);
+      m.bodyPivot.position.y = Math.abs(Math.cos(ph * 1.12)) * 0.16;
+      m.leftLeg.rotation.set(stride * 1.05, 0, 0);
+      m.rightLeg.rotation.set(-stride * 1.05, 0, 0);
+      m.leftArm.rotation.set(-2.45 + stride * 0.6, 0, 0.42);
+      m.rightArm.rotation.set(-2.55 - stride * 0.52, 0, -0.36);
+      m.dustPuff.visible = true;
+      const dCycle = (t * 4.5 + idx * 0.3) % 1;
+      m.dustPuff.scale.setScalar(0.55 + dCycle * 0.8);
+      m.dustPuff.position.set(0, 0.12 + dCycle * 0.16, 0.3);
+
+      if (m.worldZ >= baseZ + m.baseOffsetZ - 0.35) {
+        m.status = 'chasing';
+        m.worldY = 0;
+      }
+      return;
+    }
+
+    // Active frantic sprint chase behind player with exaggerated waving limbs & dust puffs!
+    const swayX = Math.sin(t * 4.5 + m.phaseOffset) * 0.24;
+    const goalX = THREE.MathUtils.clamp(targetX + m.baseOffsetX + swayX, -3.6, 3.6);
+    const goalZ = baseZ + m.baseOffsetZ;
+    m.worldX = THREE.MathUtils.lerp(m.worldX, goalX, Math.min(1, dt * 5.8));
+    m.worldZ = THREE.MathUtils.lerp(m.worldZ, goalZ, Math.min(1, dt * 6.5));
+    m.worldY = 0;
+
+    m.root.position.set(m.worldX, 0, m.worldZ);
     m.root.rotation.y = Math.PI;
+    m.bodyPivot.rotation.set(0.18, 0, Math.sin(t * 7 + m.phaseOffset) * 0.08);
+
     const stride = Math.sin(ph);
-    m.bodyPivot.position.y = Math.abs(Math.cos(ph)) * 0.14;
-    m.headGroup.rotation.y = Math.sin(t * 6.5 + idx) * 0.22;
-    m.leftLeg.rotation.set(stride * 0.95, 0, 0);
-    m.rightLeg.rotation.set(-stride * 0.95, 0, 0);
-    m.leftArm.rotation.set(-2.25 + stride * 0.55, 0, 0.34 + Math.sin(ph * 0.5) * 0.14);
-    m.rightArm.rotation.set(-2.42 - stride * 0.48, 0, -0.28);
+    m.bodyPivot.position.y = Math.abs(Math.cos(ph)) * 0.17;
+    m.headGroup.rotation.y = Math.sin(t * 7.5 + idx) * 0.26;
+    m.leftLeg.rotation.set(stride * 1.12, 0, 0);
+    m.rightLeg.rotation.set(-stride * 1.12, 0, 0);
+    // Exaggerated frantic arm waving holding up broken laptop/printer/cracked phone!
+    m.leftArm.rotation.set(-2.35 + stride * 0.65, 0, 0.4 + Math.sin(ph * 0.5) * 0.18);
+    m.rightArm.rotation.set(-2.58 - stride * 0.52, 0, -0.34);
+
+    // Animated footstep dust puff
+    m.dustPuff.visible = true;
+    const dCycle = (t * 5.2 + m.phaseOffset) % 1;
+    m.dustPuff.position.set(Math.sin(ph) * 0.18, 0.1 + dCycle * 0.22, 0.34 + dCycle * 0.38);
+    const ds = 0.45 + Math.sin(dCycle * Math.PI) * 0.9;
+    m.dustPuff.scale.setScalar(ds);
   });
 }

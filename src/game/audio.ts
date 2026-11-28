@@ -823,6 +823,53 @@ export class GameAudio {
     this.playTone(1340 * pitch, 1680 * pitch, 0.095, 'triangle', 0.12, 0.042);
   }
 
+  /** Distinct crystalline futuristic chime for Leg 2 PC Tech Coins */
+  public playTechCoin(combo = 0): void {
+    const pitch = Math.min(1.5, 1 + combo * 0.045);
+    this.playTone(1120 * pitch, 1680 * pitch, 0.09, 'sine', 0.18);
+    this.playTone(1680 * pitch, 2240 * pitch, 0.12, 'triangle', 0.13, 0.04);
+  }
+
+  /** Procedural doppler air-whoosh + falling-pitch engine/horn blip as a car/rickshaw passes close */
+  public playVehiclePassBy(speedFactor = 1): void {
+    if (!this.ctx || !this.sfxGain || this.isSilenced()) return;
+    const clamped = Math.max(0.75, Math.min(1.45, speedFactor));
+    this.playAirWhoosh(980 * clamped, 210, 0.24, 0.24);
+    // Doppler falling engine pitch
+    this.playTone(170 * clamped, 76, 0.26, 'triangle', 0.16, 0.01);
+    // Subtle passing horn blip
+    if (Math.random() < 0.65) {
+      this.playTone(620 * clamped, 540 * clamped, 0.09, 'triangle', 0.09, 0.02);
+    }
+  }
+
+  /** Short tire brake squeak + polite double-horn when oncoming traffic stops cleanly before an obstacle */
+  public playVehicleBrakeHorn(): void {
+    if (!this.ctx || !this.sfxGain || this.isSilenced()) return;
+    this.playAirWhoosh(1800, 650, 0.14, 0.11);
+    this.playTone(720, 700, 0.065, 'triangle', 0.1, 0.04);
+    this.playTone(745, 725, 0.075, 'triangle', 0.1, 0.13);
+  }
+
+  /** Crisp single-hit shield shatter + low punch thud */
+  public playShieldShatter(): void {
+    if (!this.ctx || !this.sfxGain || this.isSilenced()) return;
+    this.playAirWhoosh(2200, 420, 0.22, 0.24);
+    this.playTone(185, 62, 0.22, 'triangle', 0.25, 0);
+    // Glass/crystal chime shards
+    this.playTone(1960, 1420, 0.09, 'sine', 0.15, 0.01);
+    this.playTone(2480, 1760, 0.085, 'sine', 0.13, 0.045);
+    this.playTone(1540, 980, 0.11, 'triangle', 0.12, 0.08);
+  }
+
+  /** Comical cartoon boing/tumble when an oncoming car or barrier knocks a chaser flying */
+  public playChaserTumble(): void {
+    if (!this.ctx || !this.sfxGain || this.isSilenced()) return;
+    this.playTone(260, 680, 0.12, 'triangle', 0.17, 0);
+    this.playTone(680, 190, 0.22, 'sine', 0.16, 0.11);
+    this.playAirWhoosh(760, 260, 0.18, 0.13);
+  }
+
   public playTeaCup(): void {
     this.playTone(1680, 2120, 0.08, 'sine', 0.16, 0);
     this.playTone(520, 780, 0.13, 'triangle', 0.19, 0.04);
@@ -840,9 +887,7 @@ export class GameAudio {
   }
 
   public playShieldSmash(): void {
-    this.playAirWhoosh(920, 220, 0.18, 0.26);
-    this.playTone(230, 78, 0.2, 'triangle', 0.24);
-    this.playTone(540, 260, 0.14, 'sine', 0.16, 0.03);
+    this.playShieldShatter();
   }
 
   public playTeaSpillHit(): void {

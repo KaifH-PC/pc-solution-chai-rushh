@@ -10,7 +10,8 @@ import {
   RunStats,
   SaveData,
 } from '../game/types';
-import { PortraitAvatar } from './GameIcons';
+import { getDifficultyConfig } from '../game/progression';
+import { PortraitAvatar, TechCoinIcon } from './GameIcons';
 
 interface StatusModalProps {
   phase: GamePhase;
@@ -98,7 +99,7 @@ function getVerdictPresentation(
       return {
         heading: 'Empty Cup... *Plip!*',
         moodLabel: 'SAD & EMBARRASSED',
-        subline: '2 Hits Taken · Boss tilted your cup upside down (1 drip!) · ₹0 Bonus',
+        subline: '2 Hits Taken · Boss tilted your cup upside down (1 drip!) · 0 Tech Coin Bonus',
         borderTone: 'border-orange-400/75',
         titleColor: 'text-orange-300',
         moodAccent: 'text-orange-300',
@@ -177,7 +178,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         <div className="w-full max-w-sm rounded-2xl bg-[#1b120d]/95 border border-amber-400/40 p-6 text-center text-amber-50 shadow-2xl">
           <h2 className="font-display font-extrabold text-2xl text-amber-300">Run Paused</h2>
           <p className="mt-1 text-sm text-amber-100/75">
-            Phase {stats.streetPhase} · {stats.streetName}
+            {stats.difficultyLabel} · {stats.sceneryName}
           </p>
 
           <div className="mt-5 flex flex-col gap-2.5">
@@ -216,7 +217,10 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     stats.bossVerdict ?? (isCaught ? 'angry_work' : 'double_win');
   const view = getVerdictPresentation(resolvedVerdict, runnerProfile.name, stats);
   const runnerMood = stats.playerMood ?? view.runnerMood;
-  const coinsEarned = isCaught ? stats.coinsCollected : stats.stageBonusCoins;
+  const techCoinsEarned = isCaught
+    ? stats.leg2TechCoins
+    : stats.leg2TechCoins + stats.stageBonusCoins;
+  const nextDiffCfg = getDifficultyConfig(save.difficulty ?? 'easy');
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-3 sm:p-5">
@@ -234,7 +238,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             />
             <div className="min-w-0">
               <p className="text-[11px] sm:text-xs font-bold tracking-wide text-amber-200/80 truncate">
-                PHASE {stats.streetPhase} VERDICT ·{' '}
+                {stats.difficultyLabel.toUpperCase()} · {stats.sceneryName.toUpperCase()} ·{' '}
                 <span className={view.moodAccent}>{view.moodLabel}</span>
               </p>
               <h2
@@ -290,9 +294,10 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-amber-100/65">Coins Earned</div>
-            <div className="font-mono-num text-sm font-bold text-emerald-300">
-              +₹{coinsEarned}
+            <div className="text-[11px] text-amber-100/65">PC Tech Coins</div>
+            <div className="flex items-center justify-center gap-1 font-mono-num text-sm font-bold text-cyan-300">
+              <TechCoinIcon className="w-3.5 h-3.5" />
+              <span>+{techCoinsEarned}</span>
             </div>
           </div>
           <div>
@@ -305,33 +310,51 @@ export const StatusModal: React.FC<StatusModalProps> = ({
 
         {/* Primary CTA + Secondary Actions */}
         <div className="mt-3.5 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={!readyToTap}
-            onClick={onRetry}
-            className={`flex-1 min-w-[185px] flex items-center justify-center gap-2 px-5 py-3 rounded-xl font-display font-extrabold text-base transition-all whitespace-nowrap ${
-              readyToTap
-                ? 'bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-[#081d12] cursor-pointer'
-                : 'bg-emerald-800/70 text-emerald-200/70 cursor-wait'
-            }`}
-          >
-            <RotateCcw className="w-4 h-4" />
-            <span>TAP TO PLAY AGAIN</span>
-          </button>
+          {!isCaught ? (
+            <>
+              <button
+                type="button"
+                disabled={!readyToTap}
+                onClick={onNextPhase}
+                className={`flex-1 min-w-[205px] flex items-center justify-center gap-2 px-5 py-3 rounded-xl font-display font-extrabold text-sm sm:text-base transition-all whitespace-nowrap ${
+                  readyToTap
+                    ? 'bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-[#081d12] cursor-pointer'
+                    : 'bg-emerald-800/70 text-emerald-200/70 cursor-wait'
+                }`}
+              >
+                <span>
+                  Next: {nextDiffCfg.label} · {nextDiffCfg.sceneryName}
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
 
-          {!isCaught && (
+              <button
+                type="button"
+                disabled={!readyToTap}
+                onClick={onRetry}
+                className={`flex items-center justify-center gap-1.5 px-3.5 py-3 rounded-xl font-bold text-sm transition-all whitespace-nowrap ${
+                  readyToTap
+                    ? 'bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-[#1b1109] cursor-pointer'
+                    : 'bg-amber-800/60 text-amber-200/60 cursor-wait'
+                }`}
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Replay</span>
+              </button>
+            </>
+          ) : (
             <button
               type="button"
               disabled={!readyToTap}
-              onClick={onNextPhase}
-              className={`flex items-center justify-center gap-1.5 px-4 py-3 rounded-xl font-display font-extrabold text-sm transition-all whitespace-nowrap ${
+              onClick={onRetry}
+              className={`flex-1 min-w-[185px] flex items-center justify-center gap-2 px-5 py-3 rounded-xl font-display font-extrabold text-base transition-all whitespace-nowrap ${
                 readyToTap
-                  ? 'bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-[#1b1109] cursor-pointer'
-                  : 'bg-amber-800/60 text-amber-200/60 cursor-wait'
+                  ? 'bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-[#081d12] cursor-pointer'
+                  : 'bg-emerald-800/70 text-emerald-200/70 cursor-wait'
               }`}
             >
-              <span>Next Phase</span>
-              <ArrowRight className="w-4 h-4" />
+              <RotateCcw className="w-4 h-4" />
+              <span>TAP TO PLAY AGAIN</span>
             </button>
           )}
 

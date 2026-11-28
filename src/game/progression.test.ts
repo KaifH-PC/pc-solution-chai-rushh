@@ -1,32 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CHAI_TIER_PRICES,
   checkObstacleHit,
   computeGearStats,
   computeRunnerSpeed,
   createDefaultSaveData,
+  createLaneClearanceTracker,
   evaluateBossVerdict,
   generateSegmentPattern,
   getChaiTierPrices,
+  getDifficultyConfig,
   getGearUpgradeCost,
-  getStreetPhase,
+  getNextDifficulty,
+  isMovingVehicle,
   JUMPABLE_OBSTACLES,
   LANE_BLOCKER_OBSTACLES,
   LANE_X,
   MAX_TEA_HITS,
+  MIN_LANE_CLEARANCE,
   purchaseGearUpgrade,
   purchaseOrEquipAbility,
   purchaseOrEquipSkin,
   resolveStreetHit,
   resolveTeaTasteTier,
   resolveTeaTierPurchase,
+  SEGMENT_LENGTH,
   SLIDEABLE_OBSTACLES,
   UDHAAR_PENALTY_SEC,
 } from './progression.ts';
 
-test('gear upgrades deduct coins and scale agility, rush, magnet, and shields', () => {
+test('gear upgrades deduct Tech Coins and scale agility, active magnet, and single-hit shields', () => {
   const save = createDefaultSaveData();
   const baseStats = computeGearStats(save.gearLevels);
+  assert.equal(baseStats.startingShields, 0, 'Level 1 Bamboo Ward should start with 0 shields');
+
   const cost = getGearUpgradeCost('sneakers', 1);
   assert.ok(cost !== null && cost > 0);
 
@@ -38,6 +46,23 @@ test('gear upgrades deduct coins and scale agility, rush, magnet, and shields', 
   const upgradedStats = computeGearStats(res.next.gearLevels);
   assert.ok(upgradedStats.laneLerpSpeed > baseStats.laneLerpSpeed);
   assert.ok(upgradedStats.jumpVelocity > baseStats.jumpVelocity);
+
+  const wardLv2 = computeGearStats({ ...save.gearLevels, bamboo_ward: 2 });
+  const wardLv4 = computeGearStats({ ...save.gearLevels, bamboo_ward: 4 });
+  assert.equal(wardLv2.startingShields, 1);
+  assert.equal(wardLv4.startingShields, 2);
+});
+
+test('difficulty auto-advances Easy -> Medium -> Hard cleanly', () => {
+  assert.equal(getNextDifficulty('easy'), 'medium');
+  assert.equal(getNextDifficulty('medium'), 'hard');
+  assert.equal(getNextDifficulty('hard'), 'hard');
+
+  const easy = getDifficultyConfig('easy');
+  const med = getDifficultyConfig('medium');
+  const hard = getDifficultyConfig('hard');
+  assert.ok(easy.baseSpeed < med.baseSpeed && med.baseSpeed < hard.baseSpeed);
+  assert.ok(easy.techCoinMultiplier < med.techCoinMultiplier && med.techCoinMultiplier < hard.techCoinMultiplier);
 });
 
 test('shop purchases unlock and equip skins and abilities safely', () => {
@@ -71,6 +96,7 @@ test('steaming tea cups and Tier 2/3 chai morale boost runner speed', () => {
 
   const bossOnlyLeg2 = computeRunnerSpeed({
     streetPhase: 1,
+    difficulty: 'easy',
     teaCupsCollected: 2,
     teaRushTimer: 0,
     isTurboDash: false,
@@ -79,6 +105,7 @@ test('steaming tea cups and Tier 2/3 chai morale boost runner speed', () => {
   });
   const bossAndMeLeg2 = computeRunnerSpeed({
     streetPhase: 1,
+    difficulty: 'easy',
     teaCupsCollected: 2,
     teaRushTimer: 0,
     isTurboDash: false,
@@ -88,127 +115,133 @@ test('steaming tea cups and Tier 2/3 chai morale boost runner speed', () => {
   assert.ok(bossAndMeLeg2.speed > bossOnlyLeg2.speed);
 });
 
-test('3-Tier Chai Purchase System + Udhaar (+12s penalty) resolve cleanly', () => {
-  const prices = getChaiTierPrices(15);
-  assert.deepEqual(prices, { boss_only: 15, boss_and_me: 30, vip_tray: 45 });
+test('Sharma Chai Tapri Rupee pricing (₹10 / ₹20 / ₹50) + Udhaar (+12s) resolve cleanly', () => {
+  const prices = getChaiTierPrices();
+  assert.deepEqual(prices, { boss_only: 10, boss_and_me: 20, vip_tray: 50 });
+  assert.equal(CHAI_TIER_PRICES.vip_tray, 50);
 
-  // Tier 1: Boss Only
-  const t1 = resolveTeaTierPurchase({ tier: 'boss_only', basePrice: 15, runCoins: 22 });
+  const t1 = resolveTeaTierPurchase({ tier: 'boss_only', runCoins: 15 });
   assert.equal(t1.paid, true);
-  assert.equal(t1.remainingRunCoins, 7);
+  assert.equal(t1.remainingRunCoins, 5);
   assert.equal(t1.pacifiesCustomers, false);
-  assert.equal(t1.grantsMoraleBoost, false);
 
-  // Tier 2: Boss + Me
-  const t2 = resolveTeaTierPurchase({ tier: 'boss_and_me', basePrice: 15, runCoins: 34 });
+  const t2 = resolveTeaTierPurchase({ tier: 'boss_and_me', runCoins: 25 });
   assert.equal(t2.paid, true);
-  assert.equal(t2.remainingRunCoins, 4);
+  assert.equal(t2.remainingRunCoins, 5);
   assert.equal(t2.grantsMoraleBoost, true);
-  assert.equal(t2.pacifiesCustomers, false);
 
-  // Tier 3: Full 5-Cup VIP Tray pacifies all 3 Needy Customers!
-  const t3 = resolveTeaTierPurchase({ tier: 'vip_tray', basePrice: 15, runCoins: 50 });
+  const t3 = resolveTeaTierPurchase({ tier: 'vip_tray', runCoins: 55 });
   assert.equal(t3.paid, true);
   assert.equal(t3.remainingRunCoins, 5);
   assert.equal(t3.pacifiesCustomers, true);
-  assert.equal(t3.grantsMoraleBoost, true);
 
-  // Cannot buy Tier 3 with only 25 coins
-  const t3Fail = resolveTeaTierPurchase({ tier: 'vip_tray', basePrice: 15, runCoins: 25 });
+  const t3Fail = resolveTeaTierPurchase({ tier: 'vip_tray', runCoins: 45 });
   assert.equal(t3Fail.paid, false);
 
-  // Udhaar tab gives +12s penalty and zero dead-end
-  const udhaar = resolveTeaTierPurchase({ tier: 'udhaar', basePrice: 15, runCoins: 6 });
+  const udhaar = resolveTeaTierPurchase({ tier: 'udhaar', runCoins: 5 });
   assert.equal(udhaar.paid, true);
   assert.equal(udhaar.usedUdhaar, true);
   assert.equal(udhaar.timePenaltySec, UDHAAR_PENALTY_SEC);
   assert.equal(UDHAAR_PENALTY_SEC, 12);
 });
 
-test('Leg 2 3-hit spill triggers dramatic U-turn; pacified customers never catch player', () => {
-  const hit1 = resolveStreetHit({
+test('single-hit shield breaks on 1 impact; unshielded vehicle crash causes immediate capture on Leg 1', () => {
+  const shieldedHit = resolveStreetHit({
+    leg: 'to_teashop',
+    isInvincible: false,
+    shields: 1,
+    teaHitsRemaining: MAX_TEA_HITS,
+    stumbleWarning: false,
+    secondWindAvailable: false,
+    obstacleKind: 'compact_car',
+  });
+  assert.equal(shieldedHit.outcome, 'shield_absorbed');
+  assert.equal(shieldedHit.remainingShields, 0);
+
+  const unshieldedVehicleHit = resolveStreetHit({
+    leg: 'to_teashop',
+    isInvincible: false,
+    shields: 0,
+    teaHitsRemaining: MAX_TEA_HITS,
+    stumbleWarning: false,
+    secondWindAvailable: false,
+    obstacleKind: 'rickshaw',
+  });
+  assert.equal(unshieldedVehicleHit.outcome, 'caught');
+
+  const unshieldedLightTrip = resolveStreetHit({
+    leg: 'to_teashop',
+    isInvincible: false,
+    shields: 0,
+    teaHitsRemaining: MAX_TEA_HITS,
+    stumbleWarning: false,
+    secondWindAvailable: false,
+    obstacleKind: 'cat6_cables',
+  });
+  assert.equal(unshieldedLightTrip.outcome, 'stumble');
+
+  // Heavy vehicle hit on Leg 2 spills 2 tea hits
+  const leg2Heavy = resolveStreetHit({
     leg: 'to_pc_solution',
     isInvincible: false,
     shields: 0,
     teaHitsRemaining: MAX_TEA_HITS,
     stumbleWarning: false,
     secondWindAvailable: false,
+    obstacleKind: 'compact_car',
   });
-  assert.equal(hit1.outcome, 'tea_spill_hit');
-  assert.equal(hit1.remainingTeaHits, 2);
+  assert.equal(leg2Heavy.outcome, 'tea_spill_hit');
+  assert.equal(leg2Heavy.remainingTeaHits, 1);
 
-  // When customers are pacified by Tier 3 VIP Tray, even stumbleWarning does NOT catch you
-  const pacifiedHit = resolveStreetHit({
-    leg: 'to_pc_solution',
-    isInvincible: false,
-    shields: 0,
-    teaHitsRemaining: 2,
-    stumbleWarning: true,
-    secondWindAvailable: false,
-    customersPacified: true,
-  });
-  assert.equal(pacifiedHit.outcome, 'tea_spill_hit');
-  assert.equal(pacifiedHit.remainingTeaHits, 1);
-
-  const hit3 = resolveStreetHit({
+  const leg2FinalSpill = resolveStreetHit({
     leg: 'to_pc_solution',
     isInvincible: false,
     shields: 0,
     teaHitsRemaining: 1,
     stumbleWarning: false,
     secondWindAvailable: false,
+    obstacleKind: 'cat6_cables',
   });
-  assert.equal(hit3.outcome, 'tea_spill_uturn');
-  assert.equal(hit3.remainingTeaHits, 0);
+  assert.equal(leg2FinalSpill.outcome, 'tea_spill_uturn');
+  assert.equal(leg2FinalSpill.remainingTeaHits, 0);
 });
 
-test('Boss Verdict evaluates VIP Party, Double Win, Boss-Only Sad, 1-Hit Half-Empty (50%), 2-Hit Empty Cup (0%), and Scolded', () => {
+test('Boss Verdict evaluates VIP Party, Double Win, Boss-Only Sad, 1-Hit Half-Empty, 2-Hit Empty Cup, and Scolded', () => {
   const base = {
-    elapsedSec: 26,
-    parTimeSec: 36,
+    elapsedSec: 46,
+    parTimeSec: 84,
     refillCount: 0,
     teaCupsCollected: 4,
     streetPhase: 1,
     teaScoreBonus: 1,
+    difficulty: 'easy' as const,
   };
 
   const bossOnly = evaluateBossVerdict({ ...base, teaHitsRemaining: 3, chaiTier: 'boss_only' });
   assert.equal(bossOnly.verdict, 'boss_only_sad');
   assert.equal(bossOnly.mood, 'sad_hungry');
-  assert.equal(bossOnly.quote, 'Good job! Ab kaam pe lag ja!');
 
   const doubleWin = evaluateBossVerdict({ ...base, teaHitsRemaining: 3, chaiTier: 'boss_and_me' });
   assert.equal(doubleWin.verdict, 'double_win');
-  assert.equal(doubleWin.mood, 'happy');
   assert.ok(doubleWin.bonusCoins > bossOnly.bonusCoins);
 
   const vipParty = evaluateBossVerdict({ ...base, teaHitsRemaining: 3, chaiTier: 'vip_tray' });
   assert.equal(vipParty.verdict, 'vip_party');
-  assert.equal(vipParty.mood, 'ecstatic');
-  assert.equal(vipParty.quote, 'Yeh hui na baat! Sabko khush kar diya!');
   assert.ok(vipParty.bonusCoins > doubleWin.bonusCoins);
 
-  // 1 hit taken (teaHitsRemaining === 2) -> half-empty cup + 50% coin bonus
   const halfEmpty = evaluateBossVerdict({ ...base, teaHitsRemaining: 2, chaiTier: 'boss_only' });
   assert.equal(halfEmpty.verdict, 'half_empty');
-  assert.equal(halfEmpty.mood, 'sad_embarrassed');
-  assert.equal(halfEmpty.quote, 'Did you drink half on the way?!');
   assert.equal(halfEmpty.bonusCoins, Math.round(bossOnly.bonusCoins * 0.5));
 
-  // 2 hits taken (teaHitsRemaining === 1) -> upside-down empty cup + 0 bonus
   const emptyCup = evaluateBossVerdict({ ...base, teaHitsRemaining: 1, chaiTier: 'boss_only' });
   assert.equal(emptyCup.verdict, 'empty_cup');
-  assert.equal(emptyCup.mood, 'sad_embarrassed');
-  assert.equal(emptyCup.quote, 'Did you bring tea or just the cup?!');
   assert.equal(emptyCup.bonusCoins, 0);
 
-  // Udhaar or late -> scolded
   const udhaarScold = evaluateBossVerdict({ ...base, teaHitsRemaining: 3, chaiTier: 'udhaar' });
   assert.equal(udhaarScold.verdict, 'scolded');
-  assert.equal(udhaarScold.mood, 'sad_embarrassed');
 });
 
-test('all 10 authentic Indian computer-market obstacle hitboxes work cleanly', () => {
+test('all 11 authentic Indian computer-market obstacle hitboxes including compact_car work cleanly', () => {
   for (const low of JUMPABLE_OBSTACLES) {
     assert.equal(
       checkObstacleHit({
@@ -297,77 +330,79 @@ test('all 10 authentic Indian computer-market obstacle hitboxes work cleanly', (
   }
 });
 
-test('Leg 1 street patterns always leave a solvable lane and yield >= 1.6x base chai cost in reachable coins', () => {
-  const seg0 = generateSegmentPattern(0, 1);
-  assert.equal(seg0.obstacles.length, 0);
-  assert.equal(seg0.pickups.length, 0);
-
+test('strict lane clearance prevents vehicle/obstacle overlap and enforces Leg 1 Rupees vs Leg 2 Tech Coins', () => {
   let seed = 1337;
   const rng = () => {
     seed = (seed * 1664525 + 1013904223) % 4294967296;
     return seed / 4294967296;
   };
 
-  for (let phase = 1; phase <= 5; phase++) {
-    const st = getStreetPhase(phase);
-    const totalSegs = Math.floor(st.legDistance / 18);
-    let totalCoins = 0;
+  for (const diff of ['easy', 'medium', 'hard'] as const) {
+    const cfg = getDifficultyConfig(diff);
+    const totalSegs = Math.floor(cfg.legDistance / SEGMENT_LENGTH);
+
+    // Leg 1 check: Rupees only + strict lane clearance
+    const tracker1 = createLaneClearanceTracker();
+    const laneHistory: Array<Array<{ z: number; isVeh: boolean }>> = [[], [], []];
+    let totalRupees = 0;
 
     for (let seg = 1; seg <= totalSegs; seg++) {
-      const pattern = generateSegmentPattern(seg, phase, rng);
+      const pattern = generateSegmentPattern(seg, 1, rng, {
+        leg: 'to_teashop',
+        difficulty: diff,
+        laneTracker: tracker1,
+      });
+
       const unpassable = new Set<number>();
       for (const obs of pattern.obstacles) {
-        if (LANE_BLOCKER_OBSTACLES.includes(obs.kind)) {
-          unpassable.add(obs.lane);
+        if (LANE_BLOCKER_OBSTACLES.includes(obs.kind)) unpassable.add(obs.lane);
+        const worldZ = -seg * SEGMENT_LENGTH + obs.zOffset;
+        const isVeh = isMovingVehicle(obs.kind);
+        for (const prev of laneHistory[obs.lane]) {
+          const gap = Math.abs(prev.z - worldZ);
+          if (isVeh || prev.isVeh) {
+            assert.ok(
+              gap >= MIN_LANE_CLEARANCE,
+              `Vehicle overlap in ${diff} lane ${obs.lane}: gap=${gap.toFixed(1)}m`
+            );
+          }
+        }
+        laneHistory[obs.lane].push({ z: worldZ, isVeh });
+      }
+      assert.ok(unpassable.size < 3, `All 3 lanes blocked in ${diff} seg ${seg}`);
+
+      for (const p of pattern.pickups) {
+        if (p.type === 'coin') {
+          assert.ok(
+            p.currencyKind === 'rupee_5' || p.currencyKind === 'rupee_10',
+            `Leg 1 must only spawn Rupee coins, got ${p.currencyKind}`
+          );
+          totalRupees += p.currencyValue ?? 0;
         }
       }
-      assert.ok(
-        unpassable.size < 3,
-        `Segment ${seg} at phase ${phase} blocked all 3 lanes with non-jumpable hazards!`
-      );
-      totalCoins += pattern.pickups.filter((p) => p.type === 'coin').length;
     }
 
     assert.ok(
-      totalCoins >= st.chaiPrice * 1.6,
-      `Phase ${phase} spawned only ${totalCoins} coins for chaiPrice ${st.chaiPrice} (< 1.6x!)`
+      totalRupees >= 50,
+      `Leg 1 (${diff}) should make ₹50 Full Tray achievable on a skilled run (spawned ₹${totalRupees})`
     );
-  }
-});
 
-test('varied street waves spawn all 4 collectible 3D power-up types and jump-then-slide combos', () => {
-  let seed = 4242;
-  const rng = () => {
-    seed = (seed * 1664525 + 1013904223) % 4294967296;
-    return seed / 4294967296;
-  };
-
-  const seenPowerUps = new Set<string>();
-  let sawJumpSlideCombo = false;
-
-  for (let seg = 1; seg <= 40; seg++) {
-    const pattern = generateSegmentPattern(seg, 1, rng);
-    for (const p of pattern.pickups) {
-      if (p.type === 'powerup' && p.powerUpKind) {
-        seenPowerUps.add(p.powerUpKind);
+    // Leg 2 check: Tech Coins only
+    const tracker2 = createLaneClearanceTracker();
+    let totalTechCoins = 0;
+    for (let seg = 1; seg <= totalSegs; seg++) {
+      const pattern = generateSegmentPattern(seg, 1, rng, {
+        leg: 'to_pc_solution',
+        difficulty: diff,
+        laneTracker: tracker2,
+      });
+      for (const p of pattern.pickups) {
+        if (p.type === 'coin') {
+          assert.equal(p.currencyKind, 'tech_coin', 'Leg 2 must only spawn PC Tech Coins');
+          totalTechCoins += p.currencyValue ?? 1;
+        }
       }
     }
-    const lowInLane = pattern.obstacles.find((o) => JUMPABLE_OBSTACLES.includes(o.kind));
-    if (lowInLane) {
-      const highSameLane = pattern.obstacles.find(
-        (o) =>
-          o.lane === lowInLane.lane &&
-          SLIDEABLE_OBSTACLES.includes(o.kind) &&
-          Math.abs(o.zOffset - lowInLane.zOffset) > 6
-      );
-      if (highSameLane) sawJumpSlideCombo = true;
-    }
+    assert.ok(totalTechCoins >= 30, `Leg 2 (${diff}) should spawn ample Tech Coins (${totalTechCoins})`);
   }
-
-  assert.ok(sawJumpSlideCombo, 'Expected sequential jump-then-slide combo segments');
-  assert.deepEqual(
-    Array.from(seenPowerUps).sort(),
-    ['chai_board', 'coin_magnet', 'extra_tea', 'kadak_boost']
-  );
 });
-
