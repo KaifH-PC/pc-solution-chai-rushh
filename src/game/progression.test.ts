@@ -389,6 +389,10 @@ test('strict lane clearance prevents vehicle/obstacle overlap and enforces Leg 1
       assert.ok(unpassable.size < 3, `All 3 lanes blocked in ${diff} seg ${seg}`);
 
       for (const p of pattern.pickups) {
+        assert.ok(
+          p.type === 'coin' || p.type === 'powerup',
+          `No floating teacup pickups may spawn on Leg 1, got ${String(p.type)}`
+        );
         if (p.type === 'powerup') {
           assert.ok(
             p.powerUpKind === 'chai_board' ||
@@ -436,6 +440,10 @@ test('strict lane clearance prevents vehicle/obstacle overlap and enforces Leg 1
         laneTracker: tracker2,
       });
       for (const p of pattern.pickups) {
+        assert.ok(
+          p.type === 'coin' || p.type === 'powerup',
+          `No floating teacup pickups may spawn on Leg 2, got ${String(p.type)}`
+        );
         if (p.type === 'powerup') {
           assert.ok(
             p.powerUpKind === 'chai_board' ||

@@ -111,7 +111,7 @@ interface ActiveObstacle {
 
 interface ActivePickup {
   mesh: THREE.Object3D;
-  type: 'coin' | 'teacup' | 'powerup';
+  type: 'coin' | 'powerup';
   currencyKind?: CurrencyKind;
   currencyValue?: number;
   powerUpKind?: PowerUpKind;
@@ -615,8 +615,6 @@ export class TempleRunEngine {
         let mesh: THREE.Object3D;
         if (pSpec.type === 'powerup' && pSpec.powerUpKind) {
           mesh = createPowerUpMesh(pSpec.powerUpKind);
-        } else if (pSpec.type === 'teacup') {
-          mesh = createSteamingTeaCupMesh();
         } else if (pSpec.currencyKind === 'tech_coin') {
           mesh = createTechCoinMesh(this.textures.techCoinMap);
         } else if (pSpec.currencyKind === 'rupee_10') {
@@ -2121,8 +2119,7 @@ export class TempleRunEngine {
 
       for (const pickup of seg.pickups) {
         if (pickup.collected) continue;
-        pickup.mesh.rotation.y +=
-          (pickup.type === 'powerup' ? 2.8 : pickup.type === 'teacup' ? 2.4 : 3.2) * dt;
+        pickup.mesh.rotation.y += (pickup.type === 'powerup' ? 2.8 : 3.2) * dt;
         const worldZ = seg.group.position.z + pickup.mesh.position.z;
         const worldX = pickup.mesh.position.x;
 
@@ -2208,16 +2205,6 @@ export class TempleRunEngine {
           } else if (pickup.type === 'powerup' && pickup.powerUpKind) {
             this.haptics.coin();
             this.collectLanePowerUp(pickup.powerUpKind);
-          } else {
-            this.haptics.coin();
-            this.teaCupsCollected += 1;
-            this.teaRushTimer = gear.teaRushDuration;
-            this.teaRushMax = gear.teaRushDuration;
-            const taste = resolveTeaTasteTier(this.teaCupsCollected);
-            this.score += Math.round(120 * gear.teaScoreBonus * this.speedMultiplier);
-            this.audio.playTeaCup();
-            this.spawnBurst(this.playerX, this.playerY + 1.2, 0, 0xfb923c, 16);
-            this.showCallout(`${taste.label.toUpperCase()} BOOST!`, taste.colorHex);
           }
         }
       }

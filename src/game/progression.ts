@@ -892,7 +892,7 @@ export interface SpawnedPickupSpec {
   lane: number;
   zOffset: number;
   y: number;
-  type: 'coin' | 'teacup' | 'powerup';
+  type: 'coin' | 'powerup';
   currencyKind?: CurrencyKind;
   currencyValue?: number;
   powerUpKind?: PowerUpKind;
@@ -1013,14 +1013,6 @@ export function generateSegmentPattern(
           });
         }
       }
-    } else {
-      const teaLane = leg === 'to_teashop' ? (rng() < 0.5 ? 0 : 2) : 1;
-      pickups.push({
-        lane: teaLane,
-        zOffset: -12.5,
-        y: 1.2,
-        type: 'teacup',
-      });
     }
     return { obstacles, pickups };
   }
@@ -1277,17 +1269,6 @@ export function generateSegmentPattern(
       type: 'powerup',
       powerUpKind: kind,
     });
-  } else {
-    const spawnTeaCup = segmentIndex % 6 === 2;
-    if (spawnTeaCup) {
-      const teaLane = rng() < 0.78 ? safeLane : Math.floor(rng() * 3);
-      pickups.push({
-        lane: teaLane,
-        zOffset: -15.6,
-        y: 1.25,
-        type: 'teacup',
-      });
-    }
   }
 
   return { obstacles, pickups };

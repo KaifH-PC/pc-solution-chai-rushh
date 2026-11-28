@@ -292,13 +292,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </span>
                 </div>
               )}
-              <span className="text-amber-200/30">·</span>
-              <div className="flex items-center gap-1">
-                <SteamingTeaCupIcon className="w-4 h-4 sm:w-5 sm:h-5" />
-                <span className="font-mono-num text-sm sm:text-base font-bold text-orange-300">
-                  {stats.teaCupsCollected}
-                </span>
-              </div>
             </div>
 
             <button
