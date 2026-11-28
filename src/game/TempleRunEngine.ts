@@ -59,6 +59,9 @@ import {
   animateBossRig,
   animateNeedyCustomerPack,
   animateRunnerRig,
+  attachMixamoToBossRig,
+  attachMixamoToCustomerPack,
+  attachMixamoToRunnerRig,
   BossRig,
   createBossRig,
   createNeedyCustomerPack,
@@ -69,6 +72,7 @@ import {
   RunnerAnimMode,
   RunnerRig,
 } from './characterMesh';
+import { loadMixamoAssets, MixamoAssetsBundle } from './mixamoAssets';
 import {
   BazaarTexturePack,
   createAsphaltShaderMaterial,
@@ -247,7 +251,9 @@ export class TempleRunEngine {
   // Needy Customer chase proximity
   private customerProximity = 0.25;
   private stumbleWarningTimer = 0;
+  private runnerStumbleAnimTimer = 0;
   private invulnerableTimer = 0;
+  private mixamoAssets: MixamoAssetsBundle | null = null;
 
   // Ability & Collectible 3D Lane Power-Up state
   private abilityCooldown = 0;
@@ -486,6 +492,16 @@ export class TempleRunEngine {
     this.resetWorldSegments();
     this.positionTitleShowcase();
 
+    // Asynchronously upgrade Runner, Boss, and Chasing Customers to rigged Mixamo GLB models
+    // while keeping procedural rigs seamlessly active until ready (or as silent fallback on error)
+    loadMixamoAssets().then((assets) => {
+      if (this.disposed || !assets) return;
+      this.mixamoAssets = assets;
+      attachMixamoToRunnerRig(this.runner, assets);
+      attachMixamoToBossRig(this.bossRig, assets);
+      attachMixamoToCustomerPack(this.customerPack, assets);
+    });
+
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
@@ -534,6 +550,7 @@ export class TempleRunEngine {
     const prevPos = this.runner ? this.runner.root.position.clone() : new THREE.Vector3(0, 0, 0);
     const prevRotY = this.runner ? this.runner.root.rotation.y : 0;
     if (this.runner) {
+      this.runner.mixamo?.dispose();
       this.scene.remove(this.runner.root);
     }
     const profile =
@@ -541,6 +558,9 @@ export class TempleRunEngine {
     const skin = SKINS.find((s) => s.id === this.save.equippedSkin) ?? SKINS[0];
     const faceTex = this.faceTextures.get(profile.id)!;
     this.runner = createRunnerRig(profile, skin, faceTex, this.textures.contactShadowMap);
+    if (this.mixamoAssets) {
+      attachMixamoToRunnerRig(this.runner, this.mixamoAssets);
+    }
     this.runner.root.position.copy(prevPos);
     this.runner.root.rotation.y = prevRotY;
     this.scene.add(this.runner.root);
@@ -1608,12 +1628,13 @@ export class TempleRunEngine {
     animateRunnerRig(this.runner, {
       mode: 'idle',
       runTime: this.runAnimTime,
+      dt,
       laneLean: 0,
       carryingChai: false,
       stainLevel: 0,
       hoverboardActive: false,
     });
-    animateBossRig(this.bossRig, 'idle', this.runAnimTime);
+    animateBossRig(this.bossRig, 'idle', this.runAnimTime, dt);
 
     const sway = Math.sin(this.runAnimTime * 0.52) * 0.36;
     const titleCam = this.computeTitleCameraTarget(sway);
@@ -1628,15 +1649,17 @@ export class TempleRunEngine {
       animateRunnerRig(this.runner, {
         mode: 'intro_grin',
         runTime: this.runAnimTime,
+        dt,
         laneLean: 0,
         carryingChai: false,
         stainLevel: 0,
         hoverboardActive: false,
       });
-      animateBossRig(this.bossRig, 'idle', this.runAnimTime);
+      animateBossRig(this.bossRig, 'idle', this.runAnimTime, dt);
       animateNeedyCustomerPack(this.customerPack, {
         mode: 'chase',
         t: this.runAnimTime,
+        dt,
         targetX: 0,
         baseZ: -2.6 + progress * 2.2,
       });
@@ -1650,6 +1673,7 @@ export class TempleRunEngine {
       animateRunnerRig(this.runner, {
         mode: 'run',
         runTime: this.runAnimTime,
+        dt,
         laneLean: 0,
         carryingChai: false,
         stainLevel: 0,
@@ -1658,6 +1682,7 @@ export class TempleRunEngine {
       animateNeedyCustomerPack(this.customerPack, {
         mode: 'chase',
         t: this.runAnimTime,
+        dt,
         targetX: 0,
         baseZ: 3.4,
       });
@@ -1691,6 +1716,7 @@ export class TempleRunEngine {
     animateRunnerRig(this.runner, {
       mode: isEmptyPockets ? 'empty_pockets' : 'idle',
       runTime: this.runAnimTime,
+      dt,
       laneLean: 0,
       carryingChai: false,
       stainLevel: 0,
@@ -1712,6 +1738,7 @@ export class TempleRunEngine {
     animateNeedyCustomerPack(this.customerPack, {
       mode: 'search_confused',
       t: this.runAnimTime,
+      dt,
       targetX: 0,
       baseZ: 2.8,
     });
@@ -1754,6 +1781,7 @@ export class TempleRunEngine {
     animateRunnerRig(this.runner, {
       mode: 'uturn_panic',
       runTime: this.runAnimTime,
+      dt,
       laneLean: 0,
       carryingChai: false,
       stainLevel: 2,
@@ -1763,6 +1791,7 @@ export class TempleRunEngine {
     animateNeedyCustomerPack(this.customerPack, {
       mode: 'overshoot_uturn',
       t: this.runAnimTime,
+      dt,
       targetX: this.playerX,
       baseZ: 2.5 - progress * 11.5,
     });
@@ -1784,6 +1813,7 @@ export class TempleRunEngine {
       this.legDistance = Math.floor(getStreetPhase(this.streetPhase).legDistance * 0.55);
       this.teaHitsRemaining = MAX_TEA_HITS;
       this.stumbleWarningTimer = 0;
+      this.runnerStumbleAnimTimer = 0;
       this.invulnerableTimer = 1.4;
       this.customerProximity = 0.42;
       this.runner.root.position.set(this.playerX, 0, 0);
@@ -1819,6 +1849,9 @@ export class TempleRunEngine {
 
     if (this.stumbleWarningTimer > 0) {
       this.stumbleWarningTimer = Math.max(0, this.stumbleWarningTimer - dt);
+    }
+    if (this.runnerStumbleAnimTimer > 0) {
+      this.runnerStumbleAnimTimer = Math.max(0, this.runnerStumbleAnimTimer - dt);
     }
 
     if (this.leg === 'to_pc_solution' && this.customersPacified) {
@@ -1894,7 +1927,7 @@ export class TempleRunEngine {
         this.bossRig.root.visible = true;
         this.bossRig.root.position.set(1.25, 0, -(remainingDist + 0.8));
         this.bossRig.root.rotation.y = -0.2;
-        animateBossRig(this.bossRig, 'idle', this.runAnimTime);
+        animateBossRig(this.bossRig, 'idle', this.runAnimTime, dt);
       }
     } else {
       this.teaShop.group.visible = false;
@@ -1943,6 +1976,7 @@ export class TempleRunEngine {
     let animMode: RunnerAnimMode = 'run';
     if (this.isSliding && this.playerY <= 0.15) animMode = 'slide';
     else if (this.playerY > 0.18) animMode = 'jump';
+    else if (this.runnerStumbleAnimTimer > 0) animMode = 'stumble';
 
     const rollProgress =
       this.fastDropRollTimer > 0 && this.playerY <= 0.35
@@ -1961,6 +1995,7 @@ export class TempleRunEngine {
     animateRunnerRig(this.runner, {
       mode: animMode,
       runTime: this.runAnimTime * (1 + speedRatio * 0.35),
+      dt,
       laneLean: this.laneLean,
       carryingChai: this.leg === 'to_pc_solution',
       chaiTier: this.chaiTier,
@@ -2342,6 +2377,7 @@ export class TempleRunEngine {
     if (resolution.outcome === 'tea_spill_hit') {
       obs.mesh.visible = false;
       this.stumbleWarningTimer = this.customersPacified ? 0 : 4.5;
+      this.runnerStumbleAnimTimer = 0.72;
       this.invulnerableTimer = 1.05;
       this.screenShake = 0.34;
       this.audio.playTeaSpillHit();
@@ -2354,6 +2390,7 @@ export class TempleRunEngine {
     if (resolution.outcome === 'stumble') {
       obs.mesh.visible = false;
       this.stumbleWarningTimer = 5.5;
+      this.runnerStumbleAnimTimer = 0.72;
       this.invulnerableTimer = 0.95;
       this.screenShake = 0.34;
       this.audio.playTeaSpillHit();
@@ -2647,6 +2684,10 @@ export class TempleRunEngine {
     el.removeEventListener('pointermove', this.onPointerMove);
     el.removeEventListener('pointerup', this.onPointerUp);
     el.removeEventListener('webglcontextlost', this.onContextLost);
+
+    this.runner?.mixamo?.dispose();
+    this.bossRig?.mixamo?.dispose();
+    this.customerPack?.members.forEach((m) => m.mixamo?.dispose());
 
     this.audio.dispose();
     this.envRT?.dispose();

@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import { BOSS_PROFILE, ChaiTier, CharacterProfile, SkinDefinition } from './types';
 import { createChaserBadgeTexture } from './textures';
+import {
+  ChaserAccessoryKind,
+  ChaserAppearanceConfig,
+  cloneMixamoCharacter,
+  generateChaserAppearance,
+  MixamoActorController,
+  MixamoAssetsBundle,
+  MixamoModelKey,
+} from './mixamoAssets';
 
 export type RunnerAnimMode =
   | 'idle'
@@ -8,6 +17,7 @@ export type RunnerAnimMode =
   | 'run'
   | 'jump'
   | 'slide'
+  | 'stumble'
   | 'uturn_panic'
   | 'empty_pockets'
   | 'celebrate'
@@ -41,6 +51,7 @@ export type CustomerPackMode =
 export interface RunnerRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
+  proceduralGroup: THREE.Group;
   torso: THREE.Group;
   headGroup: THREE.Group;
   leftArm: THREE.Group;
@@ -62,11 +73,15 @@ export interface RunnerRig {
   tearDrops: THREE.Mesh[];
   shadowBlob: THREE.Mesh;
   faceMaterial: THREE.MeshStandardMaterial;
+  profile: CharacterProfile;
+  skin: SkinDefinition;
+  mixamo?: MixamoActorController;
 }
 
 export interface BossRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
+  proceduralGroup: THREE.Group;
   headGroup: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
@@ -76,6 +91,7 @@ export interface BossRig {
   angerAura: THREE.Group;
   praiseGlow: THREE.Mesh;
   faceMaterial: THREE.MeshStandardMaterial;
+  mixamo?: MixamoActorController;
 }
 
 export type ChaserDynamicState = 'chasing' | 'tumbling' | 'sidewalk_enter';
@@ -83,6 +99,7 @@ export type ChaserDynamicState = 'chasing' | 'tumbling' | 'sidewalk_enter';
 export interface NeedyCustomerMember {
   root: THREE.Group;
   bodyPivot: THREE.Group;
+  proceduralGroup: THREE.Group;
   headGroup: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
@@ -91,6 +108,8 @@ export interface NeedyCustomerMember {
   chaiCup: THREE.Group;
   badgeSprite: THREE.Sprite;
   dustPuff: THREE.Mesh;
+  propKind: 'laptop' | 'printer' | 'ups';
+  slotIndex: number;
   baseOffsetX: number;
   baseOffsetZ: number;
   phaseOffset: number;
@@ -106,6 +125,10 @@ export interface NeedyCustomerMember {
   rotZ: number;
   respawnTimer: number;
   sidewalkSide: -1 | 1;
+  mixamo?: MixamoActorController;
+  mixamoAccessoryGroup?: THREE.Group;
+  mixamoRepairProp?: THREE.Group;
+  currentAccessory?: ChaserAccessoryKind;
 }
 
 export interface NeedyCustomerPack {
@@ -171,11 +194,11 @@ function createPhotoFacePlate(
 ): { plate: THREE.Mesh; material: THREE.MeshStandardMaterial } {
   const mat = new THREE.MeshStandardMaterial({
     map: faceTexture,
-    color: 0xffebd6,
-    emissive: 0xffdfb8,
+    color: 0xfff2e2,
+    emissive: 0xffe4c4,
     emissiveMap: faceTexture,
-    emissiveIntensity: 0.14,
-    roughness: 0.78,
+    emissiveIntensity: 0.28,
+    roughness: 0.72,
     metalness: 0.02,
     transparent: true,
   });
@@ -196,6 +219,415 @@ function createPhotoFacePlate(
   plate.add(rim);
 
   return { plate, material: mat };
+}
+
+/**
+ * Attaches the existing feathered oval portrait medallion onto any Mixamo Head bone
+ * (scale-agnostic via boneMeterScale), sharing the exact same faceMaterial.
+ */
+function createMixamoPortraitMedallion(
+  faceMaterial: THREE.MeshStandardMaterial,
+  _skinHex: number,
+  boneMeterScale: number,
+  radius = 0.355,
+  yOffset = 0.102,
+  zOffset = 0.132,
+  medallionScale = 0.41
+): THREE.Group {
+  const holder = new THREE.Group();
+  // Snug front-of-face placement: clearly legible from front (Title/Cutscenes) with zero halo from rear chase camera
+  holder.position.set(0, yOffset * boneMeterScale, zOffset * boneMeterScale);
+  holder.scale.setScalar(medallionScale * boneMeterScale);
+
+  const plate = new THREE.Mesh(new THREE.CircleGeometry(radius, 36), faceMaterial);
+  plate.scale.set(0.92, 1.05, 1);
+  plate.castShadow = false;
+  plate.receiveShadow = true;
+
+  const rim = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius * 0.94, radius * 0.94, 0.028, 28),
+    new THREE.MeshStandardMaterial({ color: 0x1b1918, roughness: 0.85 })
+  );
+  rim.rotation.x = Math.PI / 2;
+  rim.scale.set(0.92, 1, 1.05);
+  rim.position.set(0, 0, -0.018);
+  plate.add(rim);
+
+  holder.add(plate);
+  return holder;
+}
+
+/**
+ * Builds distinct 3D Indian street-wear head accessories in Mixamo cm coordinates
+ * for attaching directly to each chaser's mixamorigHead bone.
+ */
+function createChaserHeadAccessory(kind: ChaserAccessoryKind, accentColor: number): THREE.Group {
+  const g = new THREE.Group();
+
+  if (kind === 'turban') {
+    const clothMat = new THREE.MeshStandardMaterial({
+      color: accentColor,
+      roughness: 0.72,
+      metalness: 0.04,
+    });
+    const foldMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(accentColor).offsetHSL(0.03, 0.05, -0.1),
+      roughness: 0.78,
+    });
+    const jewelMat = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xb45309,
+      emissiveIntensity: 0.3,
+      roughness: 0.25,
+      metalness: 0.2,
+    });
+
+    const mainWrap = new THREE.Mesh(new THREE.TorusGeometry(9.8, 3.3, 12, 24), clothMat);
+    mainWrap.rotation.x = Math.PI / 2 - 0.16;
+    mainWrap.position.set(0, 16.4, 0.4);
+    mainWrap.castShadow = true;
+    g.add(mainWrap);
+
+    const upperWrap = new THREE.Mesh(new THREE.TorusGeometry(8.5, 2.8, 10, 22), foldMat);
+    upperWrap.rotation.x = Math.PI / 2 + 0.14;
+    upperWrap.rotation.y = 0.22;
+    upperWrap.position.set(0, 19.6, 0.0);
+    upperWrap.castShadow = true;
+    g.add(upperWrap);
+
+    const crown = new THREE.Mesh(
+      new THREE.SphereGeometry(9.4, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      clothMat
+    );
+    crown.position.set(0, 15.8, 0.2);
+    g.add(crown);
+
+    const kalgi = new THREE.Mesh(new THREE.OctahedronGeometry(2.1, 0), jewelMat);
+    kalgi.scale.set(0.85, 1.45, 0.5);
+    kalgi.position.set(0, 19.8, 10.6);
+    g.add(kalgi);
+
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(4.2, 11.5, 1.4), foldMat);
+    tail.position.set(7.8, 11.2, -7.2);
+    tail.rotation.set(0.28, -0.25, -0.22);
+    g.add(tail);
+    return g;
+  }
+
+  if (kind === 'spectacles') {
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x151518,
+      roughness: 0.28,
+      metalness: 0.18,
+    });
+    const lensMat = new THREE.MeshStandardMaterial({
+      color: 0xbae6fd,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.2,
+      roughness: 0.1,
+      transparent: true,
+      opacity: 0.42,
+    });
+
+    for (const side of [-1, 1]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(3.25, 0.88, 10, 20), frameMat);
+      ring.scale.set(1.12, 0.92, 1);
+      ring.position.set(side * 4.35, 9.6, 11.5);
+      g.add(ring);
+
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(2.85, 16), lensMat);
+      lens.scale.set(1.1, 0.9, 1);
+      lens.position.set(side * 4.35, 9.6, 11.45);
+      g.add(lens);
+
+      const temple = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.05, 11.5), frameMat);
+      temple.position.set(side * 8.1, 9.8, 5.8);
+      g.add(temple);
+    }
+
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.05, 1.1), frameMat);
+    bridge.position.set(0, 10.2, 11.7);
+    g.add(bridge);
+    return g;
+  }
+
+  if (kind === 'cap') {
+    const capMat = new THREE.MeshStandardMaterial({
+      color: accentColor,
+      roughness: 0.62,
+    });
+    const brimMat = new THREE.MeshStandardMaterial({
+      color: 0x181b22,
+      roughness: 0.48,
+    });
+
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(10.1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
+      capMat
+    );
+    dome.scale.set(1.02, 0.95, 1.08);
+    dome.position.set(0, 14.5, 0.6);
+    dome.castShadow = true;
+    g.add(dome);
+
+    const brim = new THREE.Mesh(
+      new THREE.CylinderGeometry(9.6, 10.2, 1.1, 18, 1, false, -Math.PI * 0.44, Math.PI * 0.88),
+      brimMat
+    );
+    brim.position.set(0, 14.6, 6.2);
+    brim.rotation.x = 0.14;
+    brim.castShadow = true;
+    g.add(brim);
+
+    const frontStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(5.8, 3.6, 1.2),
+      new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.5 })
+    );
+    frontStripe.position.set(0, 17.8, 9.6);
+    frontStripe.rotation.x = -0.28;
+    g.add(frontStripe);
+
+    const topButton = new THREE.Mesh(new THREE.SphereGeometry(1.1, 8, 8), brimMat);
+    topButton.position.set(0, 24.1, 0.5);
+    g.add(topButton);
+    return g;
+  }
+
+  // Big dramatic handlebar mustache!
+  const stacheMat = new THREE.MeshStandardMaterial({
+    color: 0x161210,
+    roughness: 0.82,
+  });
+  for (const side of [-1, 1]) {
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 4.9, 11.4),
+      new THREE.Vector3(side * 2.8, 4.7, 11.7),
+      new THREE.Vector3(side * 5.8, 3.8, 10.7),
+      new THREE.Vector3(side * 8.4, 5.1, 9.6),
+      new THREE.Vector3(side * 9.2, 6.8, 9.2),
+    ]);
+    const half = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 1.25, 8, false), stacheMat);
+    half.castShadow = true;
+    g.add(half);
+  }
+  const centerKnot = new THREE.Mesh(new THREE.SphereGeometry(1.45, 10, 10), stacheMat);
+  centerKnot.scale.set(1.2, 0.85, 0.9);
+  centerKnot.position.set(0, 4.9, 11.5);
+  g.add(centerKnot);
+  return g;
+}
+
+/** Builds a chaser's handheld PC Solution repair device (broken laptop, jammed printer, or UPS box in meters) */
+function createChaserRepairProp(kind: 'laptop' | 'printer' | 'ups'): THREE.Group {
+  const g = new THREE.Group();
+  if (kind === 'laptop') {
+    const base = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.04, 0.28),
+      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.22, roughness: 0.35 })
+    );
+    const screen = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.3, 0.03),
+      new THREE.MeshStandardMaterial({
+        color: 0x1d4ed8,
+        emissive: 0x2563eb,
+        emissiveIntensity: 0.95,
+      })
+    );
+    screen.position.set(0, 0.15, -0.14);
+    g.add(base, screen);
+  } else if (kind === 'printer') {
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(0.44, 0.26, 0.32),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.42 })
+    );
+    const paperJam = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.24, 0.03),
+      new THREE.MeshBasicMaterial({ color: 0xffffff })
+    );
+    paperJam.position.set(0, 0.2, 0.02);
+    paperJam.rotation.z = 0.28;
+    g.add(box, paperJam);
+  } else {
+    // Faulty PC UPS battery backup box with glowing red overload LED & hazard stripe
+    const upsChassis = new THREE.Mesh(
+      new THREE.BoxGeometry(0.26, 0.34, 0.38),
+      new THREE.MeshStandardMaterial({ color: 0x1e222b, roughness: 0.55, metalness: 0.18 })
+    );
+    const frontPanel = new THREE.Mesh(
+      new THREE.BoxGeometry(0.23, 0.29, 0.02),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4 })
+    );
+    frontPanel.position.set(0, 0, 0.195);
+    const overloadLed = new THREE.Mesh(
+      new THREE.SphereGeometry(0.036, 10, 10),
+      new THREE.MeshStandardMaterial({
+        color: 0xef4444,
+        emissive: 0xdc2626,
+        emissiveIntensity: 1.5,
+      })
+    );
+    overloadLed.position.set(0, 0.08, 0.21);
+    const warningStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.045, 0.015),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15 })
+    );
+    warningStripe.position.set(0, -0.07, 0.205);
+    g.add(upsChassis, frontPanel, overloadLed, warningStripe);
+  }
+  return g;
+}
+
+/**
+ * Builds subtle 3D attached Runner outfit accessories (without recoloring or tinting the Mixamo texture):
+ * - LED Sprinter: sleek glowing cyan tech backpack + glowing shoulder strap + glowing cyan wristbands
+ * - Kurta Tech Runner: warm saffron/gold collar scarf (stole) with draped front & back tails
+ */
+function attachMixamoRunnerAccessories(
+  actor: MixamoActorController,
+  profile: CharacterProfile,
+  skin: SkinDefinition
+): void {
+  const isLedSprinter =
+    skin.hasLedStrip || (profile.id === 'neon_smile' && !skin.hasKurtaButtons && !skin.hasScarf);
+
+  if (actor.spineBone) {
+    const spineMeterScale = actor.getBoneMeterScale(actor.spineBone);
+    const holder = new THREE.Group();
+    holder.scale.setScalar(spineMeterScale / 100);
+
+    if (isLedSprinter) {
+      const cyanColor = skin.ledColor && skin.id !== 'led_classic' ? skin.ledColor : 0x22d3ee;
+      const packShellMat = new THREE.MeshStandardMaterial({
+        color: 0x111827,
+        roughness: 0.34,
+        metalness: 0.25,
+      });
+      const packTrimMat = new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.45,
+        metalness: 0.18,
+      });
+      const cyanGlowMat = new THREE.MeshStandardMaterial({
+        color: cyanColor,
+        emissive: cyanColor,
+        emissiveIntensity: 1.75,
+        roughness: 0.18,
+      });
+
+      // Sleek matte-dark sculpted tech backpack on upper back
+      const packMain = new THREE.Mesh(new THREE.BoxGeometry(24, 30, 11), packShellMat);
+      packMain.position.set(0, 3, -17.5);
+      packMain.castShadow = true;
+      holder.add(packMain);
+
+      const packCap = new THREE.Mesh(new THREE.BoxGeometry(20, 7, 12.5), packTrimMat);
+      packCap.position.set(0, 16, -16.8);
+      holder.add(packCap);
+
+      // Glowing cyan twin vertical LED bars + central reactor ring on backpack
+      for (const side of [-1, 1]) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(2.1, 22, 1.8), cyanGlowMat);
+        bar.position.set(side * 8.6, 3, -23.2);
+        holder.add(bar);
+      }
+      const coreRing = new THREE.Mesh(new THREE.TorusGeometry(4.2, 1.05, 10, 20), cyanGlowMat);
+      coreRing.position.set(0, 5, -23.3);
+      holder.add(coreRing);
+
+      // Subtle glowing cyan collar/shoulder runner harness visible from front Title Screen
+      const shoulderCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-12, 16, -14),
+        new THREE.Vector3(-15, 20, 1),
+        new THREE.Vector3(-12, 13, 14.5),
+        new THREE.Vector3(0, 7, 16),
+        new THREE.Vector3(12, 13, 14.5),
+        new THREE.Vector3(15, 20, 1),
+        new THREE.Vector3(12, 16, -14),
+      ]);
+      holder.add(new THREE.Mesh(new THREE.TubeGeometry(shoulderCurve, 26, 1.35, 8, false), cyanGlowMat));
+    } else {
+      // Warm saffron & gold collar scarf (stole) for Kurta Tech Runner
+      const saffronColor = skin.hasScarf ? skin.accentColor : 0xf59e0b;
+      const saffronMat = new THREE.MeshStandardMaterial({
+        color: saffronColor,
+        roughness: 0.72,
+        metalness: 0.04,
+      });
+      const goldBorderMat = new THREE.MeshStandardMaterial({
+        color: 0xfde047,
+        emissive: 0x92400e,
+        emissiveIntensity: 0.25,
+        roughness: 0.3,
+        metalness: 0.22,
+      });
+
+      const collarWrap = new THREE.Mesh(new THREE.TorusGeometry(13.2, 3.1, 10, 24), saffronMat);
+      collarWrap.rotation.x = Math.PI / 2 + 0.14;
+      collarWrap.position.set(0, 19.5, 0.8);
+      collarWrap.castShadow = true;
+      holder.add(collarWrap);
+
+      const goldCollarRim = new THREE.Mesh(new THREE.TorusGeometry(13.6, 0.85, 8, 24), goldBorderMat);
+      goldCollarRim.rotation.x = Math.PI / 2 + 0.14;
+      goldCollarRim.position.set(0, 17.6, 1.3);
+      holder.add(goldCollarRim);
+
+      // Front draped saffron stole tail over left chest
+      const frontTail = new THREE.Mesh(new THREE.BoxGeometry(7.2, 24, 1.6), saffronMat);
+      frontTail.position.set(9.2, 6.2, 14.2);
+      frontTail.rotation.set(-0.08, 0.12, -0.06);
+      frontTail.castShadow = true;
+      holder.add(frontTail);
+
+      const frontGoldHem = new THREE.Mesh(new THREE.BoxGeometry(7.4, 3.2, 1.8), goldBorderMat);
+      frontGoldHem.position.set(9.5, -5.2, 14.6);
+      holder.add(frontGoldHem);
+
+      // Rear draped saffron stole tail over right shoulder (visible during gameplay chase!)
+      const backTail = new THREE.Mesh(new THREE.BoxGeometry(7.6, 26, 1.6), saffronMat);
+      backTail.position.set(-8.6, 5.4, -14.2);
+      backTail.rotation.set(0.14, -0.1, 0.08);
+      backTail.castShadow = true;
+      holder.add(backTail);
+
+      const backGoldHem = new THREE.Mesh(new THREE.BoxGeometry(7.8, 3.4, 1.8), goldBorderMat);
+      backGoldHem.position.set(-9.1, -6.4, -15.4);
+      holder.add(backGoldHem);
+    }
+
+    actor.spineBone.add(holder);
+  }
+
+  // Glowing cyan tech wristbands on both forearms for LED Sprinter
+  if (isLedSprinter) {
+    const cyanColor = skin.ledColor && skin.id !== 'led_classic' ? skin.ledColor : 0x22d3ee;
+    const bandBaseMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.35,
+      metalness: 0.22,
+    });
+    const bandGlowMat = new THREE.MeshStandardMaterial({
+      color: cyanColor,
+      emissive: cyanColor,
+      emissiveIntensity: 1.9,
+      roughness: 0.16,
+    });
+
+    for (const forearm of [actor.leftForeArmBone, actor.rightForeArmBone]) {
+      if (!forearm) continue;
+      const meterScale = actor.getBoneMeterScale(forearm);
+      const wristHolder = new THREE.Group();
+      wristHolder.scale.setScalar(meterScale / 100);
+      // Mixamo ForeArm bone +Y runs from elbow toward wrist (~20–23cm)
+      wristHolder.position.set(0, 0.19 * meterScale, 0);
+
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(4.1, 3.8, 4.2, 16), bandBaseMat);
+      const ledRing = new THREE.Mesh(new THREE.TorusGeometry(4.25, 0.8, 8, 18), bandGlowMat);
+      ledRing.rotation.x = Math.PI / 2;
+      wristHolder.add(cuff, ledRing);
+      forearm.add(wristHolder);
+    }
+  }
 }
 
 /** Single steaming kulhad tea cup */
@@ -360,18 +792,20 @@ export function createRunnerRig(
 ): RunnerRig {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
+  const proceduralGroup = new THREE.Group();
+  bodyPivot.add(proceduralGroup);
   root.add(bodyPivot);
 
   const skinMat = new THREE.MeshStandardMaterial({ color: profile.skinHex, roughness: 0.65 });
   const shirtMat = new THREE.MeshStandardMaterial({
     color: skin.primaryColor,
     roughness: skin.hasGoldTrim ? 0.35 : 0.72,
-    metalness: skin.hasGoldTrim ? 0.35 : 0.04,
+    metalness: skin.hasGoldTrim ? 0.22 : 0.04,
   });
   const trimMat = new THREE.MeshStandardMaterial({
     color: skin.accentColor,
     roughness: 0.32,
-    metalness: skin.hasGoldTrim ? 0.78 : 0.15,
+    metalness: skin.hasGoldTrim ? 0.22 : 0.15,
   });
   const pantsMat = new THREE.MeshStandardMaterial({ color: skin.pantsColor, roughness: 0.78 });
   const hairMat = new THREE.MeshStandardMaterial({ color: 0x171412, roughness: 0.84 });
@@ -382,7 +816,7 @@ export function createRunnerRig(
   // Torso group
   const torso = new THREE.Group();
   torso.position.y = 1.05;
-  bodyPivot.add(torso);
+  proceduralGroup.add(torso);
 
   const chest = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.68, 0.32), shirtMat);
   chest.position.y = 0.24;
@@ -659,7 +1093,7 @@ export function createRunnerRig(
 
   const leftLeg = makeLeg(-1);
   const rightLeg = makeLeg(1);
-  bodyPivot.add(leftLeg, rightLeg);
+  proceduralGroup.add(leftLeg, rightLeg);
 
   const hoverboard = createChaiHoverboard();
   bodyPivot.add(hoverboard);
@@ -711,6 +1145,7 @@ export function createRunnerRig(
   return {
     root,
     bodyPivot,
+    proceduralGroup,
     torso,
     headGroup,
     leftArm,
@@ -732,7 +1167,62 @@ export function createRunnerRig(
     tearDrops,
     shadowBlob,
     faceMaterial,
+    profile,
+    skin,
   };
+}
+
+/**
+ * Upgrades a RunnerRig to use Ch06_nonPBR.glb (~1.78m, feet at y=0) via SkeletonUtils.clone()
+ * keeping its clean natural original texture, attaching ONLY the Runner portrait to mixamorigHead,
+ * toggling 3D attached accessories (LED backpack/wristbands vs. Kurta saffron/gold scarf), and carried chai props.
+ */
+export function attachMixamoToRunnerRig(rig: RunnerRig, assets: MixamoAssetsBundle): void {
+  if (rig.mixamo) return;
+
+  const actor = cloneMixamoCharacter(assets, {
+    preferredModel: 'ch06',
+    targetHeightMeters: 1.78,
+    initialClip: 'idle',
+  });
+  if (!actor) return;
+
+  if (actor.headBone) {
+    const headMeterScale = actor.getBoneMeterScale(actor.headBone);
+    const portrait = createMixamoPortraitMedallion(
+      rig.faceMaterial,
+      rig.profile.skinHex,
+      headMeterScale,
+      0.355
+    );
+    actor.headBone.add(portrait);
+
+    // Move expressive sweat/tears to Mixamo head bone
+    const fxHolder = new THREE.Group();
+    fxHolder.position.set(0, 0.11 * headMeterScale, 0.04 * headMeterScale);
+    fxHolder.scale.setScalar(0.5 * headMeterScale);
+    fxHolder.add(rig.sweatDrop, rig.tearsGroup);
+    actor.headBone.add(fxHolder);
+  }
+
+  attachMixamoRunnerAccessories(actor, rig.profile, rig.skin);
+
+  if (actor.spineBone) {
+    const spineMeterScale = actor.getBoneMeterScale(actor.spineBone);
+    // Keep carried chai cups upright and clearly visible in front-right carry position
+    const chaiAnchor = new THREE.Group();
+    chaiAnchor.position.set(-0.22 * spineMeterScale, 0, 0.32 * spineMeterScale);
+    chaiAnchor.scale.setScalar(spineMeterScale);
+    rig.carriedCup.position.set(0, 0, 0);
+    rig.carriedTwoCup.position.set(0, 0, 0.02);
+    rig.carriedTray.position.set(0.06, 0, 0.06);
+    chaiAnchor.add(rig.carriedCup, rig.carriedTwoCup, rig.carriedTray);
+    actor.spineBone.add(chaiAnchor);
+  }
+
+  rig.proceduralGroup.visible = false;
+  rig.bodyPivot.add(actor.root);
+  rig.mixamo = actor;
 }
 
 export function animateRunnerRig(
@@ -740,6 +1230,7 @@ export function animateRunnerRig(
   opts: {
     mode: RunnerAnimMode;
     runTime: number;
+    dt?: number;
     laneLean: number;
     carryingChai: boolean;
     chaiTier?: ChaiTier | null;
@@ -752,6 +1243,7 @@ export function animateRunnerRig(
   const {
     mode,
     runTime,
+    dt = 0.016,
     laneLean,
     carryingChai,
     chaiTier = 'boss_only',
@@ -777,7 +1269,7 @@ export function animateRunnerRig(
   rig.chaiStainHeavy.visible = stainLevel >= 2;
   rig.sweatDrop.visible =
     mode === 'sad_embarrassed' || mode === 'scolded' || mode === 'empty_pockets';
-  rig.hoverboard.visible = hoverboardActive && (mode === 'run' || mode === 'jump');
+  rig.hoverboard.visible = hoverboardActive && (mode === 'run' || mode === 'jump' || mode === 'stumble');
   rig.tearsGroup.visible = mode === 'crying_work';
 
   if (rig.sweatDrop.visible) {
@@ -792,6 +1284,67 @@ export function animateRunnerRig(
       const s = 0.65 + cycle * 0.75;
       puff.scale.set(s, s, s);
     });
+  }
+
+  // Mixamo skeletal animation path with smooth 0.15s–0.2s cross-fades
+  if (rig.mixamo) {
+    rig.bodyPivot.rotation.set(0, 0, 0);
+    rig.bodyPivot.position.y =
+      hoverboardActive && (mode === 'run' || mode === 'jump' || mode === 'stumble') ? 0.22 : 0;
+
+    if (mode === 'stumble' || mode === 'uturn_panic') {
+      rig.mixamo.play('stumble', {
+        fade: 0.15,
+        loopOnce: mode === 'stumble',
+        timeScale: mode === 'uturn_panic' ? 1.35 : 1.15,
+      });
+      rig.bodyPivot.rotation.z = laneLean * 0.35;
+    } else if (mode === 'slide' || rollProgress > 0.01) {
+      rig.mixamo.play('slide', {
+        fade: 0.15,
+        loopOnce: true,
+        timeScale: rollProgress > 0.01 ? 1.55 : 1.25,
+      });
+      rig.bodyPivot.rotation.z = laneLean * 0.32;
+    } else if (mode === 'jump') {
+      rig.mixamo.play('jump', { fade: 0.15, loopOnce: true, timeScale: 1.18 });
+      rig.bodyPivot.rotation.z = laneLean * 0.52;
+    } else if (mode === 'run') {
+      if (hoverboardActive) {
+        const hoverBob = Math.sin(runTime * 8) * 0.045;
+        rig.bodyPivot.position.y = 0.24 + hoverBob;
+        rig.bodyPivot.rotation.y = 0.28;
+        rig.bodyPivot.rotation.z = laneLean * 0.56;
+        rig.mixamo.play('idle', { fade: 0.18, loopOnce: false, timeScale: 1.1 });
+      } else {
+        rig.bodyPivot.rotation.z = laneLean * (boostActive ? 0.58 : 0.46);
+        rig.mixamo.play('run', {
+          fade: 0.16,
+          loopOnce: false,
+          timeScale: boostActive ? 1.48 : 1.18,
+        });
+      }
+    } else {
+      rig.mixamo.play('idle', { fade: 0.2, loopOnce: false, timeScale: 1.0 });
+      if (mode === 'celebrate' || mode === 'happy_clink') {
+        rig.bodyPivot.position.y = Math.abs(Math.sin(runTime * 5.5)) * 0.1;
+      } else if (mode === 'crying_work') {
+        rig.tearDrops.forEach((drop, idx) => {
+          const side = idx % 2 === 0 ? -1 : 1;
+          const cycle = (runTime * 2.8 + idx * 0.29) % 1;
+          drop.position.set(
+            side * (0.11 + cycle * 0.045),
+            -0.02 - cycle * 0.56,
+            0.355 + Math.sin(cycle * Math.PI) * 0.04
+          );
+          const s = 0.75 + (1 - cycle) * 0.55;
+          drop.scale.set(s * 0.85, s * 1.35, s * 0.85);
+        });
+      }
+    }
+
+    rig.mixamo.update(dt);
+    return;
   }
 
   rig.torso.rotation.set(0, 0, 0);
@@ -996,6 +1549,8 @@ export function createBossRig(
 ): BossRig {
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
+  const proceduralGroup = new THREE.Group();
+  bodyPivot.add(proceduralGroup);
   root.add(bodyPivot);
 
   const skinMat = new THREE.MeshStandardMaterial({ color: BOSS_PROFILE.skinHex, roughness: 0.64 });
@@ -1010,24 +1565,24 @@ export function createBossRig(
   torso.position.y = 1.32;
   torso.castShadow = true;
   torso.receiveShadow = true;
-  bodyPivot.add(torso);
+  proceduralGroup.add(torso);
 
   const collar = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.09, 0.38), trimMat);
   collar.position.set(0, 1.68, 0.01);
-  bodyPivot.add(collar);
+  proceduralGroup.add(collar);
 
   const emblem = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.03), trimMat);
   emblem.position.set(0.16, 1.44, 0.185);
-  bodyPivot.add(emblem);
+  proceduralGroup.add(emblem);
 
   for (const side of [-1, 1]) {
     const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.1, 0.88, 12), pantsMat);
     leg.position.set(side * 0.16, 0.5, 0);
     leg.castShadow = true;
-    bodyPivot.add(leg);
+    proceduralGroup.add(leg);
     const shoe = makeShoe(0x1f1b18);
     shoe.position.set(side * 0.16, 0, 0);
-    bodyPivot.add(shoe);
+    proceduralGroup.add(shoe);
   }
 
   const makeBossArm = (side: -1 | 1): THREE.Group => {
@@ -1051,7 +1606,7 @@ export function createBossRig(
   };
   const leftArm = makeBossArm(-1);
   const rightArm = makeBossArm(1);
-  bodyPivot.add(leftArm, rightArm);
+  proceduralGroup.add(leftArm, rightArm);
 
   const cupBuilt = createMiniKulhad(false, 1.15);
   const bossCup = cupBuilt.group;
@@ -1074,7 +1629,7 @@ export function createBossRig(
 
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 2.04, 0.02);
-  bodyPivot.add(headGroup);
+  proceduralGroup.add(headGroup);
 
   const skull = new THREE.Mesh(new THREE.SphereGeometry(0.32, 24, 20), skinMat);
   skull.scale.set(0.96, 1.07, 0.68);
@@ -1133,6 +1688,7 @@ export function createBossRig(
   return {
     root,
     bodyPivot,
+    proceduralGroup,
     headGroup,
     leftArm,
     rightArm,
@@ -1145,7 +1701,54 @@ export function createBossRig(
   };
 }
 
-export function animateBossRig(rig: BossRig, mode: BossAnimMode, t: number): void {
+/**
+ * Upgrades the PC Solution Boss to use Big-Vegas.glb (~1.85m, feet at y=0, clean natural untinted texture)
+ * playing looping Idle.glb with ONLY the feathered Boss portrait attached to mixamorigHead.
+ */
+export function attachMixamoToBossRig(rig: BossRig, assets: MixamoAssetsBundle): void {
+  if (rig.mixamo) return;
+
+  const actor = cloneMixamoCharacter(assets, {
+    preferredModel: 'bigVegas',
+    targetHeightMeters: 1.85,
+    initialClip: 'idle',
+  });
+  if (!actor) return;
+
+  if (actor.headBone) {
+    const headMeterScale = actor.getBoneMeterScale(actor.headBone);
+    const isBigVegas = actor.modelKey === 'bigVegas';
+    const portrait = createMixamoPortraitMedallion(
+      rig.faceMaterial,
+      BOSS_PROFILE.skinHex,
+      headMeterScale,
+      0.355,
+      isBigVegas ? 0.158 : 0.102,
+      isBigVegas ? 0.198 : 0.132,
+      isBigVegas ? 0.51 : 0.41
+    );
+    actor.headBone.add(portrait);
+  }
+
+  if (actor.rightHandBone) {
+    const handMeterScale = actor.getBoneMeterScale(actor.rightHandBone);
+    const cupHolder = new THREE.Group();
+    cupHolder.position.set(0, 0.08 * handMeterScale, 0.08 * handMeterScale);
+    cupHolder.scale.setScalar(handMeterScale);
+    rig.bossCup.position.set(0, 0, 0);
+    cupHolder.add(rig.bossCup);
+    actor.rightHandBone.add(cupHolder);
+  }
+
+  // Offset idle phase slightly so Boss doesn't breathe in exact sync with Runner
+  actor.actions.idle.time = 2.4;
+
+  rig.proceduralGroup.visible = false;
+  rig.bodyPivot.add(actor.root);
+  rig.mixamo = actor;
+}
+
+export function animateBossRig(rig: BossRig, mode: BossAnimMode, t: number, dt = 0.016): void {
   rig.angerAura.visible = mode === 'angry_work';
   rig.praiseGlow.visible = mode === 'praise' || mode === 'vip_party' || mode === 'double_clink';
   rig.bossCup.visible =
@@ -1160,6 +1763,30 @@ export function animateBossRig(rig: BossRig, mode: BossAnimMode, t: number): voi
   rig.bossDripDrop.visible = mode === 'tilt_empty_drip';
 
   rig.bodyPivot.position.y = 0;
+
+  if (rig.mixamo) {
+    rig.mixamo.play('idle', { fade: 0.2, loopOnce: false, timeScale: 1.0 });
+    if (mode === 'praise' || mode === 'vip_party' || mode === 'double_clink') {
+      rig.praiseGlow.rotation.z = t * 1.1;
+      rig.bodyPivot.position.y = Math.abs(Math.sin(t * 4.5)) * 0.05;
+    } else if (mode === 'tilt_empty_drip') {
+      rig.bossCup.rotation.z = Math.PI;
+      const dripCycle = (t * 0.85) % 1;
+      rig.bossDripDrop.position.set(0.24, 1.56 - dripCycle * 1.38, 0.56);
+      rig.bossDripDrop.scale.set(0.75, 1.0 + dripCycle * 0.7, 0.75);
+    } else if (mode === 'angry_work') {
+      rig.bodyPivot.position.y = Math.abs(Math.sin(t * 20)) * 0.05;
+      rig.angerAura.children.forEach((child, idx) => {
+        const cycle = (t * 2.2 + idx * 0.25) % 1;
+        child.position.y = 2.0 + cycle * 0.65;
+        const s = 0.7 + Math.sin(cycle * Math.PI) * 0.65;
+        child.scale.set(s, s, s);
+      });
+    }
+    rig.mixamo.update(dt);
+    return;
+  }
+
   rig.headGroup.rotation.set(0, 0, 0);
 
   if (mode === 'vip_party' || mode === 'double_clink') {
@@ -1266,7 +1893,7 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
       skin: 0xc99268,
       offsetX: 1.16,
       offsetZ: 0.55,
-      prop: 'phone',
+      prop: 'ups',
       badge: '💢' as const,
       badgeAccent: '#dc2626',
       phase: 3.7,
@@ -1284,6 +1911,8 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
   const members: NeedyCustomerMember[] = configs.map((cfg, idx) => {
     const mRoot = new THREE.Group();
     const bodyPivot = new THREE.Group();
+    const proceduralGroup = new THREE.Group();
+    bodyPivot.add(proceduralGroup);
     mRoot.add(bodyPivot);
 
     const skinMat = new THREE.MeshStandardMaterial({ color: cfg.skin, roughness: 0.68 });
@@ -1301,11 +1930,11 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
     torso.position.y = 1.22;
     torso.castShadow = true;
     torso.receiveShadow = true;
-    bodyPivot.add(torso);
+    proceduralGroup.add(torso);
 
     const headGroup = new THREE.Group();
     headGroup.position.set(0, 1.76, 0);
-    bodyPivot.add(headGroup);
+    proceduralGroup.add(headGroup);
 
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 14), skinMat);
     head.castShadow = true;
@@ -1361,7 +1990,7 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
     const rightArm = makeLimb(0.32, 1.46, 0.075, 0.52, shirtMat);
     const leftLeg = makeLimb(-0.14, 0.88, 0.09, 0.82, pantsMat);
     const rightLeg = makeLimb(0.14, 0.88, 0.09, 0.82, pantsMat);
-    bodyPivot.add(leftArm, rightArm, leftLeg, rightLeg);
+    proceduralGroup.add(leftArm, rightArm, leftLeg, rightLeg);
 
     const chaiCup = createMiniKulhad(false, 0.9).group;
     chaiCup.position.set(0, -0.48, 0.16);
@@ -1424,6 +2053,7 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
     return {
       root: mRoot,
       bodyPivot,
+      proceduralGroup,
       headGroup,
       leftArm,
       rightArm,
@@ -1432,6 +2062,8 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
       chaiCup,
       badgeSprite,
       dustPuff,
+      propKind: cfg.prop,
+      slotIndex: idx,
       baseOffsetX: cfg.offsetX,
       baseOffsetZ: cfg.offsetZ,
       phaseOffset: cfg.phase,
@@ -1450,6 +2082,107 @@ export function createNeedyCustomerPack(contactShadowMap?: THREE.Texture): Needy
   });
 
   return { root, members };
+}
+
+function applyRandomizedChaserAppearance(
+  member: NeedyCustomerMember,
+  appearance: ChaserAppearanceConfig
+): void {
+  if (!member.mixamo) return;
+
+  // Randomize height and width slightly (0.92–1.10) while preserving natural untinted Mixamo textures
+  member.mixamo.root.scale.set(appearance.scaleX, appearance.scaleY, appearance.scaleZ);
+
+  if (member.mixamo.headBone) {
+    if (member.mixamoAccessoryGroup) {
+      member.mixamo.headBone.remove(member.mixamoAccessoryGroup);
+    }
+    const headMeterScale = member.mixamo.getBoneMeterScale(member.mixamo.headBone);
+    const isBigVegas = member.mixamo.modelKey === 'bigVegas';
+    const holder = new THREE.Group();
+    holder.scale.setScalar((headMeterScale / 100) * (isBigVegas ? 1.16 : 1.0));
+    if (isBigVegas) {
+      holder.position.set(0, 0.038 * headMeterScale, 0.015 * headMeterScale);
+    }
+    holder.add(createChaserHeadAccessory(appearance.accessory, appearance.accessoryColor));
+    member.mixamo.headBone.add(holder);
+    member.mixamoAccessoryGroup = holder;
+    member.currentAccessory = appearance.accessory;
+  }
+}
+
+/**
+ * Upgrades all 3 pooled Chasing Customers to independent SkeletonUtils.clone() Mixamo instances
+ * using Ch26_nonPBR.glb, Ch39_nonPBR.glb, and Big-Vegas.glb with their clean natural 3D faces/clothes
+ * (NO photo portraits, NO color tinting), randomized proportions (0.92–1.10), random 3D head accessories,
+ * looping Rifle-Run ('carry_run') animation, and broken repair props carried in front of Spine2 between both hands.
+ */
+export function attachMixamoToCustomerPack(
+  pack: NeedyCustomerPack,
+  assets: MixamoAssetsBundle
+): void {
+  const chaserModels: readonly MixamoModelKey[] = ['ch26', 'ch39', 'bigVegas'];
+  const usedAccessories = new Set<ChaserAccessoryKind>();
+
+  pack.members.forEach((m, idx) => {
+    if (m.mixamo) return;
+
+    const preferredModel = chaserModels[idx % chaserModels.length];
+    const actor = cloneMixamoCharacter(assets, {
+      preferredModel,
+      targetHeightMeters: 1.78,
+      initialClip: 'carry_run',
+    });
+    if (!actor) return;
+
+    // Guarantee initial 3 chasers have distinct 3D head accessories & randomized proportions
+    let appearance = generateChaserAppearance(idx);
+    let tries = 0;
+    while (usedAccessories.has(appearance.accessory) && tries < 6) {
+      appearance = generateChaserAppearance(idx + tries + 1, Math.random, appearance.accessory);
+      tries++;
+    }
+    usedAccessories.add(appearance.accessory);
+
+    m.mixamo = actor;
+    applyRandomizedChaserAppearance(m, appearance);
+
+    // Stagger carry_run cycle phase so the 3 customers never sprint in robotic lockstep
+    const carryDuration = Math.max(0.2, actor.actions.carry_run.getClip().duration);
+    actor.actions.carry_run.time = ((idx * 0.31) % 1) * carryDuration;
+
+    // Attach broken laptop, jammed printer, or UPS box cleanly to mixamorigSpine2 right between both raised hands
+    const chestHost = actor.spineBone ?? actor.hipsBone;
+    if (chestHost) {
+      const chestMeterScale = actor.getBoneMeterScale(chestHost);
+      const isBigVegas = actor.modelKey === 'bigVegas';
+      const propHolder = new THREE.Group();
+      propHolder.position.set(
+        0,
+        (isBigVegas ? 0.04 : 0.05) * chestMeterScale,
+        (isBigVegas ? 0.42 : 0.36) * chestMeterScale
+      );
+      propHolder.rotation.set(0.08, 0, 0);
+      propHolder.scale.setScalar(chestMeterScale);
+      propHolder.add(createChaserRepairProp(m.propKind));
+      chestHost.add(propHolder);
+      m.mixamoRepairProp = propHolder;
+    }
+
+    // Move pacified chai cup onto left hand bone
+    if (actor.leftHandBone) {
+      const leftMeterScale = actor.getBoneMeterScale(actor.leftHandBone);
+      const cupHolder = new THREE.Group();
+      cupHolder.position.set(0, 0.08 * leftMeterScale, 0.08 * leftMeterScale);
+      cupHolder.scale.setScalar(leftMeterScale);
+      m.chaiCup.position.set(0, 0, 0);
+      cupHolder.add(m.chaiCup);
+      actor.leftHandBone.add(cupHolder);
+    }
+
+    m.proceduralGroup.visible = false;
+    m.bodyPivot.add(actor.root);
+  });
 }
 
 /** Resets all 3 chasers cleanly behind the player at run start or leg transition */
@@ -1473,6 +2206,7 @@ export function resetCustomerPackPhysics(
     m.root.visible = true;
     m.root.position.set(m.worldX, 0, m.worldZ);
     m.bodyPivot.rotation.set(0, 0, 0);
+    m.mixamo?.play('carry_run', { fade: 0.16, loopOnce: false, timeScale: 1.14 + idx * 0.06 });
   });
 }
 
@@ -1486,6 +2220,12 @@ export function knockOutChaser(member: NeedyCustomerMember, pushDirX = 1): void 
   member.rotX = 0;
   member.rotZ = 0;
   member.respawnTimer = 1.65 + Math.random() * 0.9;
+  member.mixamo?.play('stumble', {
+    fade: 0.15,
+    loopOnce: true,
+    timeScale: 1.25,
+    forceRestart: true,
+  });
 }
 
 /**
@@ -1512,6 +2252,17 @@ export function spawnSidewalkRelayChaser(
   member.root.visible = true;
   member.root.position.set(member.worldX, member.worldY, member.worldZ);
   member.bodyPivot.rotation.set(0, 0, 0);
+
+  // Give the newly arriving relay customer fresh randomized proportions and head accessory
+  if (member.mixamo) {
+    const freshAppearance = generateChaserAppearance(
+      member.slotIndex + Math.floor(Math.random() * 3),
+      Math.random,
+      member.currentAccessory
+    );
+    applyRandomizedChaserAppearance(member, freshAppearance);
+    member.mixamo.play('carry_run', { fade: 0.12, loopOnce: false, timeScale: 1.18 });
+  }
 }
 
 export function animateNeedyCustomerPack(
@@ -1536,6 +2287,9 @@ export function animateNeedyCustomerPack(
 
   pack.members.forEach((m, idx) => {
     m.chaiCup.visible = hasChai;
+    if (m.mixamoRepairProp) {
+      m.mixamoRepairProp.visible = !hasChai;
+    }
     const ph = t * 17.5 + m.phaseOffset;
 
     if (mode === 'vip_sip_party') {
@@ -1543,8 +2297,14 @@ export function animateNeedyCustomerPack(
       m.badgeSprite.visible = false;
       m.dustPuff.visible = false;
       m.bodyPivot.rotation.set(0, 0, 0);
-      const sip = Math.sin(t * 2.5 + idx * 1.4);
       m.root.rotation.y = idx === 0 ? 0.35 : idx === 2 ? -0.35 : 0;
+      if (m.mixamo) {
+        m.bodyPivot.position.y = Math.abs(Math.sin(t * 3 + idx)) * 0.03;
+        m.mixamo.play('idle', { fade: 0.16, loopOnce: false, timeScale: 1.0 });
+        m.mixamo.update(dt);
+        return;
+      }
+      const sip = Math.sin(t * 2.5 + idx * 1.4);
       m.bodyPivot.position.y = Math.abs(Math.sin(t * 3 + idx)) * 0.04;
       m.headGroup.rotation.y = Math.sin(t * 2 + idx) * 0.22;
       m.leftArm.rotation.set(-1.45 + sip * 0.22, -0.2, 0.12);
@@ -1561,6 +2321,11 @@ export function animateNeedyCustomerPack(
       m.bodyPivot.rotation.set(0, 0, 0);
       m.root.rotation.y = 0.55;
       m.bodyPivot.position.y = 0;
+      if (m.mixamo) {
+        m.mixamo.play('idle', { fade: 0.16, loopOnce: false, timeScale: 1.0 });
+        m.mixamo.update(dt);
+        return;
+      }
       m.headGroup.rotation.y = -0.35 + Math.sin(t * 2.5 + idx) * 0.15;
       m.leftArm.rotation.set(-0.3, 0, 0.12);
       m.rightArm.rotation.set(-0.85, 0, -0.12);
@@ -1574,13 +2339,19 @@ export function animateNeedyCustomerPack(
       m.badgeSprite.visible = false;
       m.dustPuff.visible = false;
       m.bodyPivot.rotation.set(0, 0, 0);
-      const calmPh = t * 9.5 + m.phaseOffset;
-      const stride = Math.sin(calmPh);
       m.worldX = targetX + m.baseOffsetX * 1.15 + Math.sin(t * 2 + idx) * 0.2;
       m.worldY = 0;
       m.worldZ = baseZ + m.baseOffsetZ;
       m.root.position.set(m.worldX, 0, m.worldZ);
       m.root.rotation.y = Math.PI;
+      if (m.mixamo) {
+        m.bodyPivot.position.y = 0;
+        m.mixamo.play('run', { fade: 0.14, loopOnce: false, timeScale: 0.78 });
+        m.mixamo.update(dt);
+        return;
+      }
+      const calmPh = t * 9.5 + m.phaseOffset;
+      const stride = Math.sin(calmPh);
       m.bodyPivot.position.y = Math.abs(Math.cos(calmPh)) * 0.06;
       m.headGroup.rotation.y = Math.sin(t * 2.8 + idx) * 0.14;
       m.leftLeg.rotation.set(stride * 0.52, 0, 0);
@@ -1601,6 +2372,12 @@ export function animateNeedyCustomerPack(
         baseZ + m.baseOffsetZ
       );
       m.root.rotation.y = Math.PI + Math.sin(t * 2.6 + idx * 1.7) * 0.85;
+      if (m.mixamo) {
+        m.bodyPivot.position.y = 0;
+        m.mixamo.play('idle', { fade: 0.16, loopOnce: false, timeScale: 1.1 });
+        m.mixamo.update(dt);
+        return;
+      }
       m.bodyPivot.position.y = Math.abs(Math.sin(t * 4.5 + idx)) * 0.04;
       m.headGroup.rotation.y = Math.sin(t * 4.8 + idx * 1.3) * 0.65;
       m.leftArm.rotation.set(-0.7, 0, 0.55);
@@ -1623,6 +2400,16 @@ export function animateNeedyCustomerPack(
             : idx === 2
               ? -0.5
               : 0;
+      if (m.mixamo) {
+        m.bodyPivot.position.y = 0;
+        m.mixamo.play(mode === 'overshoot_uturn' ? 'stumble' : 'idle', {
+          fade: 0.12,
+          loopOnce: false,
+          timeScale: mode === 'overshoot_uturn' ? 1.3 : 1.0,
+        });
+        m.mixamo.update(dt);
+        return;
+      }
       m.bodyPivot.position.y = Math.abs(Math.sin(t * 14 + idx)) * 0.12;
       m.leftArm.rotation.set(-2.2, 0, 0.38);
       m.rightArm.rotation.set(-2.3, 0, -0.38);
@@ -1651,11 +2438,17 @@ export function animateNeedyCustomerPack(
       m.root.position.set(m.worldX, m.worldY, m.worldZ);
       m.bodyPivot.rotation.set(m.rotX, 0, m.rotZ);
       m.bodyPivot.position.y = 0.5;
-      m.leftArm.rotation.set(-2.6, 0, 0.8);
-      m.rightArm.rotation.set(-2.6, 0, -0.8);
-      m.leftLeg.rotation.set(0.9, 0, 0.35);
-      m.rightLeg.rotation.set(-0.9, 0, -0.35);
       m.dustPuff.visible = false;
+
+      if (m.mixamo) {
+        m.mixamo.play('stumble', { fade: 0.06, loopOnce: true, timeScale: 1.25 });
+        m.mixamo.update(dt);
+      } else {
+        m.leftArm.rotation.set(-2.6, 0, 0.8);
+        m.rightArm.rotation.set(-2.6, 0, -0.8);
+        m.leftLeg.rotation.set(0.9, 0, 0.35);
+        m.rightLeg.rotation.set(-0.9, 0, -0.35);
+      }
 
       m.respawnTimer -= dt;
       if (m.respawnTimer <= 0 || m.worldZ > 15) {
@@ -1676,18 +2469,26 @@ export function animateNeedyCustomerPack(
       // Angled leap inward from curb toward the runner's heels, never forward of z = 0
       const inwardBias = m.sidewalkSide > 0 ? -0.42 : 0.42;
       m.root.rotation.y = Math.PI + inwardBias * Math.min(1, Math.abs(m.worldX - desiredX) * 0.4);
-      m.bodyPivot.rotation.set(0.16, 0, 0);
 
-      const stride = Math.sin(ph * 1.12);
-      m.bodyPivot.position.y = Math.abs(Math.cos(ph * 1.12)) * 0.16;
-      m.leftLeg.rotation.set(stride * 1.05, 0, 0);
-      m.rightLeg.rotation.set(-stride * 1.05, 0, 0);
-      m.leftArm.rotation.set(-2.45 + stride * 0.6, 0, 0.42);
-      m.rightArm.rotation.set(-2.55 - stride * 0.52, 0, -0.36);
       m.dustPuff.visible = true;
       const dCycle = (t * 4.5 + idx * 0.3) % 1;
       m.dustPuff.scale.setScalar(0.55 + dCycle * 0.8);
       m.dustPuff.position.set(0, 0.12 + dCycle * 0.16, 0.3);
+
+      if (m.mixamo) {
+        m.bodyPivot.rotation.set(0, 0, 0);
+        m.bodyPivot.position.y = 0;
+        m.mixamo.play('carry_run', { fade: 0.12, loopOnce: false, timeScale: 1.2 + idx * 0.05 });
+        m.mixamo.update(dt);
+      } else {
+        m.bodyPivot.rotation.set(0.16, 0, 0);
+        const stride = Math.sin(ph * 1.12);
+        m.bodyPivot.position.y = Math.abs(Math.cos(ph * 1.12)) * 0.16;
+        m.leftLeg.rotation.set(stride * 1.05, 0, 0);
+        m.rightLeg.rotation.set(-stride * 1.05, 0, 0);
+        m.leftArm.rotation.set(-2.45 + stride * 0.6, 0, 0.42);
+        m.rightArm.rotation.set(-2.55 - stride * 0.52, 0, -0.36);
+      }
 
       if (Math.abs(m.worldX - desiredX) < 0.45) {
         m.status = 'chasing';
@@ -1696,7 +2497,7 @@ export function animateNeedyCustomerPack(
       return;
     }
 
-    // Active frantic sprint chase behind player with exaggerated waving limbs & dust puffs!
+    // Active frantic sprint chase behind player with dust puffs!
     const swayX = Math.sin(t * 4.5 + m.phaseOffset) * 0.24;
     const goalX = THREE.MathUtils.clamp(targetX + m.baseOffsetX + swayX, -3.6, 3.6);
     const goalZ = baseZ + m.baseOffsetZ;
@@ -1706,16 +2507,22 @@ export function animateNeedyCustomerPack(
 
     m.root.position.set(m.worldX, 0, m.worldZ);
     m.root.rotation.y = Math.PI;
-    m.bodyPivot.rotation.set(0.18, 0, Math.sin(t * 7 + m.phaseOffset) * 0.08);
 
-    const stride = Math.sin(ph);
-    m.bodyPivot.position.y = Math.abs(Math.cos(ph)) * 0.17;
-    m.headGroup.rotation.y = Math.sin(t * 7.5 + idx) * 0.26;
-    m.leftLeg.rotation.set(stride * 1.12, 0, 0);
-    m.rightLeg.rotation.set(-stride * 1.12, 0, 0);
-    // Exaggerated frantic arm waving holding up broken laptop/printer/cracked phone!
-    m.leftArm.rotation.set(-2.35 + stride * 0.65, 0, 0.4 + Math.sin(ph * 0.5) * 0.18);
-    m.rightArm.rotation.set(-2.58 - stride * 0.52, 0, -0.34);
+    if (m.mixamo) {
+      m.bodyPivot.rotation.set(0, 0, Math.sin(t * 6.5 + m.phaseOffset) * 0.05);
+      m.bodyPivot.position.y = 0;
+      m.mixamo.play('carry_run', { fade: 0.14, loopOnce: false, timeScale: 1.14 + idx * 0.06 });
+      m.mixamo.update(dt);
+    } else {
+      m.bodyPivot.rotation.set(0.18, 0, Math.sin(t * 7 + m.phaseOffset) * 0.08);
+      const stride = Math.sin(ph);
+      m.bodyPivot.position.y = Math.abs(Math.cos(ph)) * 0.17;
+      m.headGroup.rotation.y = Math.sin(t * 7.5 + idx) * 0.26;
+      m.leftLeg.rotation.set(stride * 1.12, 0, 0);
+      m.rightLeg.rotation.set(-stride * 1.12, 0, 0);
+      m.leftArm.rotation.set(-2.35 + stride * 0.65, 0, 0.4 + Math.sin(ph * 0.5) * 0.18);
+      m.rightArm.rotation.set(-2.58 - stride * 0.52, 0, -0.34);
+    }
 
     // Animated footstep dust puff
     m.dustPuff.visible = true;
