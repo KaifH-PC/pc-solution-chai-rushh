@@ -12,7 +12,9 @@ export type RunLeg = 'to_teashop' | 'to_pc_solution';
 
 export type DifficultyId = 'easy' | 'medium' | 'hard';
 
-export type CurrencyKind = 'rupee_5' | 'rupee_10' | 'tech_coin';
+export type WeatherId = 'clear' | 'monsoon' | 'summer_loo' | 'winter_fog';
+
+export type CurrencyKind = 'rupee_1' | 'rupee_2' | 'rupee_5' | 'rupee_10' | 'tech_coin';
 
 export type ChaiTier = 'udhaar' | 'boss_only' | 'boss_and_me' | 'vip_tray';
 
@@ -46,7 +48,7 @@ export type GearId = 'sneakers' | 'chai_flask' | 'magnet_charm' | 'bamboo_ward';
 
 export type AbilityId = 'tea_shield' | 'coin_magnet' | 'chai_dash' | 'second_wind';
 
-export type PowerUpKind = 'chai_board' | 'coin_magnet' | 'kadak_boost' | 'extra_tea';
+export type PowerUpKind = 'chai_board' | 'coin_magnet' | 'kadak_boost';
 
 /**
  * 11 Authentic Indian Computer-Market Street Obstacles:
@@ -103,8 +105,8 @@ export const DIFFICULTY_LIST: readonly DifficultyConfig[] = [
     label: 'Easy',
     sceneryName: 'Morning Bazaar',
     subtitle: 'Crisp morning sky, lighter traffic & wider obstacle spacing',
-    legDistance: 720,
-    parTimeSec: 84,
+    legDistance: 1000,
+    parTimeSec: 114,
     baseSpeed: 18.2,
     trafficSpeed: 6.0,
     obstacleGapSegments: 2,
@@ -127,8 +129,8 @@ export const DIFFICULTY_LIST: readonly DifficultyConfig[] = [
     label: 'Medium',
     sceneryName: 'Afternoon Rush',
     subtitle: 'Warm sunlit afternoon, jump-slide combos & brisk oncoming autos',
-    legDistance: 860,
-    parTimeSec: 88,
+    legDistance: 1200,
+    parTimeSec: 118,
     baseSpeed: 21.8,
     trafficSpeed: 8.6,
     obstacleGapSegments: 1,
@@ -151,8 +153,8 @@ export const DIFFICULTY_LIST: readonly DifficultyConfig[] = [
     label: 'Hard',
     sceneryName: 'Golden-Hour Chaos',
     subtitle: 'Deep golden-hour rush, tight combos, fast cars & high-risk ₹10 lines',
-    legDistance: 1000,
-    parTimeSec: 94,
+    legDistance: 1400,
+    parTimeSec: 124,
     baseSpeed: 25.4,
     trafficSpeed: 11.4,
     obstacleGapSegments: 1,
@@ -169,6 +171,40 @@ export const DIFFICULTY_LIST: readonly DifficultyConfig[] = [
     hemiSky: 0xffc48c,
     hemiGround: 0x54311e,
     sunDir: [0.48, 0.22, -0.85],
+  },
+];
+
+export interface WeatherConfig {
+  id: WeatherId;
+  label: string;
+  forecastToast: string;
+  accentHex: string;
+}
+
+export const WEATHER_LIST: readonly WeatherConfig[] = [
+  {
+    id: 'clear',
+    label: 'Clear Skies',
+    forecastToast: 'Weather: Clear Bazaar Skies!',
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'monsoon',
+    label: 'Sudden Monsoon',
+    forecastToast: 'Weather: Sudden Monsoon!',
+    accentHex: '#60a5fa',
+  },
+  {
+    id: 'summer_loo',
+    label: 'Summer Loo',
+    forecastToast: 'Weather: Hot Summer Loo Winds!',
+    accentHex: '#fb923c',
+  },
+  {
+    id: 'winter_fog',
+    label: 'Winter Fog',
+    forecastToast: 'Weather: Chilly Winter Fog!',
+    accentHex: '#bae6fd',
   },
 ];
 
@@ -285,6 +321,7 @@ export interface SaveData {
   equippedAbility: AbilityId;
   unlockedAbilities: AbilityId[];
   muted: boolean;
+  hapticsEnabled: boolean;
   hasSeenControlsHint?: boolean;
 }
 
@@ -294,6 +331,10 @@ export interface RunStats {
   difficulty: DifficultyId;
   difficultyLabel: string;
   sceneryName: string;
+  weatherId: WeatherId;
+  weatherLabel: string;
+  weatherToastText: string | null;
+  weatherAccentHex: string;
   streetPhase: number;
   streetName: string;
   leg: RunLeg;
@@ -573,9 +614,9 @@ export const STREET_PHASES: StreetPhase[] = [
     phase: 1,
     name: 'Morning Bazaar',
     subtitle: 'Crisp morning chai rush outside PC Solution',
-    legDistance: 720,
+    legDistance: 1000,
     chaiPrice: 10,
-    parTimeSec: 84,
+    parTimeSec: 114,
     baseSpeed: 18.2,
     trafficSpeed: 6.0,
     skyTop: 0x2b8be0,
@@ -591,9 +632,9 @@ export const STREET_PHASES: StreetPhase[] = [
     phase: 2,
     name: 'Afternoon Rush',
     subtitle: 'Warm sunlit afternoon autos, scooters & jump-slide combos',
-    legDistance: 860,
+    legDistance: 1200,
     chaiPrice: 10,
-    parTimeSec: 88,
+    parTimeSec: 118,
     baseSpeed: 21.8,
     trafficSpeed: 8.6,
     skyTop: 0x3b7ec2,
@@ -609,9 +650,9 @@ export const STREET_PHASES: StreetPhase[] = [
     phase: 3,
     name: 'Golden-Hour Chaos',
     subtitle: 'Deep golden-hour traffic chaos, fast cars & high-risk ₹10 lines',
-    legDistance: 1000,
+    legDistance: 1400,
     chaiPrice: 10,
-    parTimeSec: 94,
+    parTimeSec: 124,
     baseSpeed: 25.4,
     trafficSpeed: 11.4,
     skyTop: 0x4b3b6e,

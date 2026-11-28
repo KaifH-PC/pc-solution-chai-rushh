@@ -51,6 +51,236 @@ export function SteamingTeaCupIcon({
   );
 }
 
+/** Authentic fluted Indian roadside cutting-chai glass with milky amber masala tea & gentle steam */
+export function CuttingChaiGlassIcon({ className = 'w-11 h-11' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
+      {/* Gentle curling steam */}
+      <path
+        d="M20 12.5c-.8-2.2 1.4-3.6.5-6"
+        stroke="#fef3c7"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeOpacity="0.9"
+      />
+      <path
+        d="M26.5 11.8c-.8-2.2 1.4-3.8.5-6.2"
+        stroke="#fde68a"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeOpacity="0.85"
+      />
+      {/* Glass outer body */}
+      <path
+        d="M14.5 15.5h19l-2.8 23.2a3.2 3.2 0 0 1-3.18 2.8h-7.04a3.2 3.2 0 0 1-3.18-2.8L14.5 15.5Z"
+        fill="#cbd5e1"
+        fillOpacity="0.22"
+        stroke="#e2e8f0"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
+      {/* Milky amber masala chai fill */}
+      <path
+        d="M15.8 20.4h16.4l-2.05 16.5a2 2 0 0 1-1.98 1.75h-8.34a2 2 0 0 1-1.98-1.75L15.8 20.4Z"
+        fill="#c97936"
+      />
+      {/* Creamy foam / top meniscus */}
+      <ellipse cx="24" cy="20.4" rx="8.1" ry="1.85" fill="#e9ad62" />
+      {/* Thick heavy glass base */}
+      <path
+        d="M18.2 37.8h11.6l-.35 2.4a1.4 1.4 0 0 1-1.39 1.2h-8.12a1.4 1.4 0 0 1-1.39-1.2l-.35-2.4Z"
+        fill="#e2e8f0"
+        fillOpacity="0.62"
+      />
+      {/* Iconic vertical cutting-chai glass fluting ribs */}
+      <path
+        d="M18.5 19.5l1.3 18M22.1 19.8l.5 18M25.9 19.8l-.5 18M29.5 19.5l-1.3 18"
+        stroke="#ffffff"
+        strokeOpacity="0.48"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+      />
+      {/* Crisp glass rim oval */}
+      <ellipse cx="24" cy="15.5" rx="9.5" ry="2.1" stroke="#f8fafc" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+/** Two fluted Indian roadside cutting-chai glasses side by side with steam (₹20 Boss + Me) */
+export function DoubleCuttingChaiIcon({ className = 'w-11 h-11' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 56 48" fill="none" className={className} aria-hidden="true">
+      {/* Steam wisps over both glasses */}
+      <path
+        d="M15.5 13c-.7-2 1.2-3.4.4-5.4M20.5 12.2c-.6-1.9 1.2-3.3.4-5.2"
+        stroke="#fef3c7"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeOpacity="0.9"
+      />
+      <path
+        d="M35 13c-.7-2 1.2-3.4.4-5.4M40 12.2c-.6-1.9 1.2-3.3.4-5.2"
+        stroke="#fde68a"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeOpacity="0.9"
+      />
+
+      {/* Left fluted cutting-chai glass */}
+      <g transform="translate(0, 1)">
+        <path
+          d="M8.5 16h16.5l-2.35 21.4a2.6 2.6 0 0 1-2.58 2.3h-6.64a2.6 2.6 0 0 1-2.58-2.3L8.5 16Z"
+          fill="#cbd5e1"
+          fillOpacity="0.22"
+          stroke="#e2e8f0"
+          strokeWidth="1.55"
+        />
+        <path
+          d="M9.7 20.6h14.1l-1.7 15a1.8 1.8 0 0 1-1.78 1.6h-7.14a1.8 1.8 0 0 1-1.78-1.6l-1.7-15Z"
+          fill="#c97936"
+        />
+        <ellipse cx="16.75" cy="20.6" rx="7" ry="1.55" fill="#eab067" />
+        <path
+          d="M12.2 36.6h9.1l-.25 2.1a1.1 1.1 0 0 1-1.1.95h-6.4a1.1 1.1 0 0 1-1.1-.95l-.25-2.1Z"
+          fill="#e2e8f0"
+          fillOpacity="0.6"
+        />
+        <path
+          d="M12.5 20l.95 16.2M16.75 20.2v16.2M21 20l-.95 16.2"
+          stroke="#ffffff"
+          strokeOpacity="0.45"
+          strokeWidth="1.1"
+          strokeLinecap="round"
+        />
+        <ellipse cx="16.75" cy="16" rx="8.25" ry="1.85" stroke="#f8fafc" strokeWidth="1.35" />
+      </g>
+
+      {/* Right fluted cutting-chai glass */}
+      <g transform="translate(22.5, 1)">
+        <path
+          d="M8.5 16h16.5l-2.35 21.4a2.6 2.6 0 0 1-2.58 2.3h-6.64a2.6 2.6 0 0 1-2.58-2.3L8.5 16Z"
+          fill="#cbd5e1"
+          fillOpacity="0.22"
+          stroke="#e2e8f0"
+          strokeWidth="1.55"
+        />
+        <path
+          d="M9.7 20.6h14.1l-1.7 15a1.8 1.8 0 0 1-1.78 1.6h-7.14a1.8 1.8 0 0 1-1.78-1.6l-1.7-15Z"
+          fill="#d18038"
+        />
+        <ellipse cx="16.75" cy="20.6" rx="7" ry="1.55" fill="#f2ba70" />
+        <path
+          d="M12.2 36.6h9.1l-.25 2.1a1.1 1.1 0 0 1-1.1.95h-6.4a1.1 1.1 0 0 1-1.1-.95l-.25-2.1Z"
+          fill="#e2e8f0"
+          fillOpacity="0.6"
+        />
+        <path
+          d="M12.5 20l.95 16.2M16.75 20.2v16.2M21 20l-.95 16.2"
+          stroke="#ffffff"
+          strokeOpacity="0.45"
+          strokeWidth="1.1"
+          strokeLinecap="round"
+        />
+        <ellipse cx="16.75" cy="16" rx="8.25" ry="1.85" stroke="#f8fafc" strokeWidth="1.35" />
+      </g>
+    </svg>
+  );
+}
+
+/** Classic brushed-aluminum Indian roadside Chai Kettle (Ketli) with rising steam (₹50 Everyone) */
+export function ChaiKettleIcon({ className = 'w-11 h-11' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 56 48" fill="none" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="ketliBodyGrad" x1="12" y1="20" x2="39" y2="41" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#f1f5f9" />
+          <stop offset="38%" stopColor="#cbd5e1" />
+          <stop offset="72%" stopColor="#94a3b8" />
+          <stop offset="100%" stopColor="#64748b" />
+        </linearGradient>
+      </defs>
+
+      {/* Rising aromatic steam from spout & lid */}
+      <path
+        d="M45.5 16.5c-.6-2.1 1.5-3.2.7-5.5"
+        stroke="#fef08a"
+        strokeWidth="1.85"
+        strokeLinecap="round"
+      />
+      <path
+        d="M49.5 14.5c-.5-1.8 1.3-2.9.6-4.8"
+        stroke="#fef9c3"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeOpacity="0.85"
+      />
+      <path
+        d="M25.5 10.5c-.6-1.8 1.2-3 .5-4.8"
+        stroke="#fef3c7"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeOpacity="0.75"
+      />
+
+      {/* Tall arched metal wire kettle handle + dark bakelite top grip */}
+      <path
+        d="M15.5 23.5C15.5 13.8 20.2 9.5 26 9.5c5.8 0 10.5 4.3 10.5 14"
+        stroke="#cbd5e1"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+      <rect x="20.5" y="7.5" width="11" height="4" rx="2" fill="#334155" stroke="#94a3b8" strokeWidth="1" />
+
+      {/* Classic angled aluminum pouring spout */}
+      <path
+        d="M35.5 31.5l8.8-9.8c.7-.8 1.9-.6 2.1.4l.2 1.1-8.5 13.2-2.6-4.9Z"
+        fill="url(#ketliBodyGrad)"
+        stroke="#e2e8f0"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+
+      {/* Tapered brushed-aluminum Ketli body */}
+      <path
+        d="M15.5 21.5h21l2.8 15.8a4.2 4.2 0 0 1-4.14 4.9H16.84a4.2 4.2 0 0 1-4.14-4.9l2.8-15.8Z"
+        fill="url(#ketliBodyGrad)"
+        stroke="#f8fafc"
+        strokeWidth="1.55"
+        strokeLinejoin="round"
+      />
+      {/* Brushed metal horizontal highlight ridges & vertical gleam */}
+      <path
+        d="M14.3 29.2h23.4"
+        stroke="#ffffff"
+        strokeOpacity="0.55"
+        strokeWidth="1.3"
+      />
+      <path
+        d="M13.5 35.8h25"
+        stroke="#475569"
+        strokeOpacity="0.45"
+        strokeWidth="1.3"
+      />
+      <path
+        d="M19.8 23.2l-1.5 16.5"
+        stroke="#ffffff"
+        strokeOpacity="0.65"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+
+      {/* Domed Ketli lid & knob */}
+      <path
+        d="M16.2 21.5c1.5-3.4 4.8-5 9.8-5s8.3 1.6 9.8 5H16.2Z"
+        fill="#e2e8f0"
+        stroke="#f8fafc"
+        strokeWidth="1.3"
+      />
+      <circle cx="26" cy="15.2" r="2.1" fill="#1e293b" stroke="#cbd5e1" strokeWidth="1.1" />
+    </svg>
+  );
+}
+
 export function RupeeCoinIcon({ className = 'w-5 h-5' }: { className?: string }) {
   return (
     <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">

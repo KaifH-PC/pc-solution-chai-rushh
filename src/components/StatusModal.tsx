@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Home, Play, RotateCcw, ShoppingBag } from 'lucide-react';
+import { ArrowRight, Home, Play, RotateCcw, ShoppingBag, Vibrate } from 'lucide-react';
 import {
   BOSS_PROFILE,
   BossVerdict,
@@ -18,6 +18,7 @@ interface StatusModalProps {
   stats: RunStats;
   save: SaveData;
   onResume: () => void;
+  onToggleHaptics: () => void;
   onNextPhase: () => void;
   onRetry: () => void;
   onOpenShop: () => void;
@@ -147,6 +148,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   stats,
   save,
   onResume,
+  onToggleHaptics,
   onNextPhase,
   onRetry,
   onOpenShop,
@@ -189,6 +191,23 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             >
               <Play className="w-4 h-4 fill-current" />
               <span>Resume Sprint</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleHaptics}
+              className={`w-full flex items-center justify-between px-4 py-2.5 rounded-xl font-semibold text-sm border transition-colors cursor-pointer ${
+                save.hapticsEnabled
+                  ? 'bg-[#212b24] hover:bg-[#29382d] text-emerald-200 border-emerald-400/45'
+                  : 'bg-[#241913] hover:bg-[#32221a] text-amber-200/75 border-amber-300/20'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Vibrate className="w-4 h-4" />
+                <span>Haptics (Vibration)</span>
+              </span>
+              <span className="font-mono-num text-xs font-extrabold">
+                {save.hapticsEnabled ? 'ON' : 'OFF'}
+              </span>
             </button>
             <button
               type="button"

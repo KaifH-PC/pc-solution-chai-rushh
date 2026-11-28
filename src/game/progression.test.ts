@@ -25,6 +25,7 @@ import {
   resolveStreetHit,
   resolveTeaTasteTier,
   resolveTeaTierPurchase,
+  rollRandomWeather,
   SEGMENT_LENGTH,
   SLIDEABLE_OBSTACLES,
   UDHAAR_PENALTY_SEC,
@@ -63,6 +64,22 @@ test('difficulty auto-advances Easy -> Medium -> Hard cleanly', () => {
   const hard = getDifficultyConfig('hard');
   assert.ok(easy.baseSpeed < med.baseSpeed && med.baseSpeed < hard.baseSpeed);
   assert.ok(easy.techCoinMultiplier < med.techCoinMultiplier && med.techCoinMultiplier < hard.techCoinMultiplier);
+  assert.equal(easy.legDistance, 1000);
+  assert.equal(med.legDistance, 1200);
+  assert.equal(hard.legDistance, 1400);
+});
+
+test('rollRandomWeather covers all 4 unpredictable Indian weather conditions', () => {
+  const seen = new Set<string>();
+  for (const r of [0.05, 0.35, 0.65, 0.92]) {
+    const w = rollRandomWeather(() => r);
+    seen.add(w.id);
+    assert.ok(w.forecastToast.length > 0);
+  }
+  assert.deepEqual(
+    [...seen].sort(),
+    ['clear', 'monsoon', 'summer_loo', 'winter_fog']
+  );
 });
 
 test('shop purchases unlock and equip skins and abilities safely', () => {
@@ -372,11 +389,33 @@ test('strict lane clearance prevents vehicle/obstacle overlap and enforces Leg 1
       assert.ok(unpassable.size < 3, `All 3 lanes blocked in ${diff} seg ${seg}`);
 
       for (const p of pattern.pickups) {
+        if (p.type === 'powerup') {
+          assert.ok(
+            p.powerUpKind === 'chai_board' ||
+              p.powerUpKind === 'coin_magnet' ||
+              p.powerUpKind === 'kadak_boost',
+            `Only the 3 active lane power-ups may spawn, got ${String(p.powerUpKind)}`
+          );
+        }
         if (p.type === 'coin') {
           assert.ok(
-            p.currencyKind === 'rupee_5' || p.currencyKind === 'rupee_10',
-            `Leg 1 must only spawn Rupee coins, got ${p.currencyKind}`
+            p.currencyKind === 'rupee_1' ||
+              p.currencyKind === 'rupee_2' ||
+              p.currencyKind === 'rupee_5' ||
+              p.currencyKind === 'rupee_10',
+            `Leg 1 must only spawn Indian Rupee coins, got ${p.currencyKind}`
           );
+          if (seg <= 2) {
+            assert.notEqual(
+              p.lane,
+              1,
+              `Leg 1 start seg ${seg} must NEVER spawn coins in center lane 1`
+            );
+            assert.ok(
+              p.currencyKind === 'rupee_1' || p.currencyKind === 'rupee_2',
+              `Leg 1 start seg ${seg} must not spawn ₹5/₹10 coins`
+            );
+          }
           totalRupees += p.currencyValue ?? 0;
         }
       }
@@ -387,7 +426,7 @@ test('strict lane clearance prevents vehicle/obstacle overlap and enforces Leg 1
       `Leg 1 (${diff}) should make ₹50 Full Tray achievable on a skilled run (spawned ₹${totalRupees})`
     );
 
-    // Leg 2 check: Tech Coins only
+    // Leg 2 check: Tech Coins only + strictly no extra_tea power-up
     const tracker2 = createLaneClearanceTracker();
     let totalTechCoins = 0;
     for (let seg = 1; seg <= totalSegs; seg++) {
@@ -397,6 +436,14 @@ test('strict lane clearance prevents vehicle/obstacle overlap and enforces Leg 1
         laneTracker: tracker2,
       });
       for (const p of pattern.pickups) {
+        if (p.type === 'powerup') {
+          assert.ok(
+            p.powerUpKind === 'chai_board' ||
+              p.powerUpKind === 'coin_magnet' ||
+              p.powerUpKind === 'kadak_boost',
+            `Leg 2 must never spawn extra_tea, got ${String(p.powerUpKind)}`
+          );
+        }
         if (p.type === 'coin') {
           assert.equal(p.currencyKind, 'tech_coin', 'Leg 2 must only spawn PC Tech Coins');
           totalTechCoins += p.currencyValue ?? 1;

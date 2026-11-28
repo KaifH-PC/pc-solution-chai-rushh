@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ObstacleKind, PowerUpKind } from './types';
+import { ObstacleKind, PowerUpKind, WeatherId } from './types';
 
 export const SEGMENT_LENGTH = 18;
 export const ROAD_WIDTH = 9.0;
@@ -22,6 +22,8 @@ export interface BazaarTexturePack {
   teaShopSign: THREE.CanvasTexture;
   khataBookMap: THREE.CanvasTexture;
   coinMap: THREE.CanvasTexture;
+  rupee1Map: THREE.CanvasTexture;
+  rupee2Map: THREE.CanvasTexture;
   rupee5Map: THREE.CanvasTexture;
   rupee10Map: THREE.CanvasTexture;
   techCoinMap: THREE.CanvasTexture;
@@ -200,6 +202,198 @@ export function createAsphaltShaderMaterial(
   };
   mat.customProgramCacheKey = () => 'pc-solution-asphalt-v1';
   return mat;
+}
+
+/** Smoothly adjusts dark asphalt tarmac between dry grain and rain-slicked Monsoon wet sheen */
+export function setAsphaltWetness(mat: THREE.MeshStandardMaterial, wetness: number): void {
+  const w = THREE.MathUtils.clamp(wetness, 0, 1);
+  mat.roughness = THREE.MathUtils.lerp(0.86, 0.28, w);
+  mat.metalness = THREE.MathUtils.lerp(0.06, 0.34, w);
+  mat.color.setRGB(
+    THREE.MathUtils.lerp(1.0, 0.72, w),
+    THREE.MathUtils.lerp(1.0, 0.76, w),
+    THREE.MathUtils.lerp(1.0, 0.84, w)
+  );
+}
+
+export interface WeatherEffectsRig {
+  root: THREE.Group;
+  rainLines: THREE.LineSegments;
+  rainPositions: Float32Array;
+  dustPoints: THREE.Points;
+  dustPositions: Float32Array;
+  winterPoints: THREE.Points;
+  winterPositions: Float32Array;
+}
+
+/**
+ * Lightweight GPU-friendly 3D Indian weather particle rig:
+ * - Monsoon: angled falling raindrop streaks
+ * - Summer Loo: blowing warm orange-ochre dust motes across the lanes
+ * - Winter Fog: drifting crisp cold-air/snow-flurry particles
+ */
+export function createWeatherEffectsRig(): WeatherEffectsRig {
+  const root = new THREE.Group();
+
+  // 1. Monsoon angled raindrop streaks (260 lines = 520 vertices)
+  const rainCount = 260;
+  const rainPositions = new Float32Array(rainCount * 6);
+  for (let i = 0; i < rainCount; i++) {
+    const x = (Math.random() - 0.5) * 22;
+    const y = Math.random() * 14;
+    const z = 8 - Math.random() * 44;
+    const idx = i * 6;
+    rainPositions[idx] = x;
+    rainPositions[idx + 1] = y;
+    rainPositions[idx + 2] = z;
+    rainPositions[idx + 3] = x - 0.16;
+    rainPositions[idx + 4] = y - 0.95;
+    rainPositions[idx + 5] = z + 0.18;
+  }
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+  const rainMat = new THREE.LineBasicMaterial({
+    color: 0xcbe4ff,
+    transparent: true,
+    opacity: 0.58,
+    depthWrite: false,
+  });
+  const rainLines = new THREE.LineSegments(rainGeo, rainMat);
+  rainLines.visible = false;
+  rainLines.frustumCulled = false;
+  root.add(rainLines);
+
+  // 2. Summer Loo blowing hot dust particles (180 points)
+  const dustCount = 180;
+  const dustPositions = new Float32Array(dustCount * 3);
+  for (let i = 0; i < dustCount; i++) {
+    dustPositions[i * 3] = (Math.random() - 0.5) * 20;
+    dustPositions[i * 3 + 1] = 0.3 + Math.random() * 6.5;
+    dustPositions[i * 3 + 2] = 8 - Math.random() * 40;
+  }
+  const dustGeo = new THREE.BufferGeometry();
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+  const dustMat = new THREE.PointsMaterial({
+    color: 0xf4b06a,
+    size: 0.22,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+  });
+  const dustPoints = new THREE.Points(dustGeo, dustMat);
+  dustPoints.visible = false;
+  dustPoints.frustumCulled = false;
+  root.add(dustPoints);
+
+  // 3. Winter Fog crisp cold-air mist & snow-flurry particles (200 points)
+  const winterCount = 200;
+  const winterPositions = new Float32Array(winterCount * 3);
+  for (let i = 0; i < winterCount; i++) {
+    winterPositions[i * 3] = (Math.random() - 0.5) * 22;
+    winterPositions[i * 3 + 1] = 0.4 + Math.random() * 11;
+    winterPositions[i * 3 + 2] = 8 - Math.random() * 42;
+  }
+  const winterGeo = new THREE.BufferGeometry();
+  winterGeo.setAttribute('position', new THREE.BufferAttribute(winterPositions, 3));
+  const winterMat = new THREE.PointsMaterial({
+    color: 0xe6f4ff,
+    size: 0.19,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  });
+  const winterPoints = new THREE.Points(winterGeo, winterMat);
+  winterPoints.visible = false;
+  winterPoints.frustumCulled = false;
+  root.add(winterPoints);
+
+  return {
+    root,
+    rainLines,
+    rainPositions,
+    dustPoints,
+    dustPositions,
+    winterPoints,
+    winterPositions,
+  };
+}
+
+export function updateWeatherEffectsRig(
+  rig: WeatherEffectsRig,
+  weather: WeatherId,
+  dt: number,
+  runSpeed: number,
+  t: number
+): void {
+  rig.rainLines.visible = weather === 'monsoon';
+  rig.dustPoints.visible = weather === 'summer_loo';
+  rig.winterPoints.visible = weather === 'winter_fog';
+
+  if (weather === 'monsoon') {
+    const pos = rig.rainPositions;
+    const count = pos.length / 6;
+    const fallY = 25 * dt;
+    const driftX = -4.2 * dt;
+    const advZ = runSpeed * 0.45 * dt;
+    for (let i = 0; i < count; i++) {
+      const idx = i * 6;
+      let x = pos[idx] + driftX;
+      let y = pos[idx + 1] - fallY;
+      let z = pos[idx + 2] + advZ;
+      if (y < 0.1 || z > 10 || x < -12) {
+        x = (Math.random() - 0.4) * 24;
+        y = 11 + Math.random() * 4;
+        z = 6 - Math.random() * 44;
+      }
+      pos[idx] = x;
+      pos[idx + 1] = y;
+      pos[idx + 2] = z;
+      pos[idx + 3] = x - 0.18;
+      pos[idx + 4] = y - 1.05;
+      pos[idx + 5] = z + 0.16;
+    }
+    rig.rainLines.geometry.attributes.position.needsUpdate = true;
+  } else if (weather === 'summer_loo') {
+    const pos = rig.dustPositions;
+    const count = pos.length / 3;
+    const gustX = (9.5 + Math.sin(t * 2.1) * 3.5) * dt;
+    const advZ = runSpeed * 0.55 * dt;
+    for (let i = 0; i < count; i++) {
+      const idx = i * 3;
+      let x = pos[idx] + gustX;
+      let y = pos[idx + 1] + Math.sin(t * 3 + i) * 0.65 * dt;
+      let z = pos[idx + 2] + advZ;
+      if (x > 11 || z > 10 || y < 0.2 || y > 7.5) {
+        x = -11 + Math.random() * 4;
+        y = 0.4 + Math.random() * 5.8;
+        z = 6 - Math.random() * 40;
+      }
+      pos[idx] = x;
+      pos[idx + 1] = y;
+      pos[idx + 2] = z;
+    }
+    rig.dustPoints.geometry.attributes.position.needsUpdate = true;
+  } else if (weather === 'winter_fog') {
+    const pos = rig.winterPositions;
+    const count = pos.length / 3;
+    const fallY = 2.4 * dt;
+    const advZ = runSpeed * 0.35 * dt;
+    for (let i = 0; i < count; i++) {
+      const idx = i * 3;
+      let x = pos[idx] + Math.sin(t * 1.8 + i * 0.7) * 1.1 * dt;
+      let y = pos[idx + 1] - fallY;
+      let z = pos[idx + 2] + advZ;
+      if (y < 0.2 || z > 10) {
+        x = (Math.random() - 0.5) * 22;
+        y = 8.5 + Math.random() * 3.5;
+        z = 6 - Math.random() * 42;
+      }
+      pos[idx] = x;
+      pos[idx + 1] = y;
+      pos[idx + 2] = z;
+    }
+    rig.winterPoints.geometry.attributes.position.needsUpdate = true;
+  }
 }
 
 /** Ground-contact radial shadow disc added beneath obstacles and props */
@@ -929,7 +1123,6 @@ export function createSteamingTeaCupMesh(): THREE.Group {
  * - 'chai_board': Emerald Chai-Board Shield hoverboard
  * - 'coin_magnet': Golden U-Shaped Coin Magnet
  * - 'kadak_boost': Fiery Orange-Gold Kadak Speed Boost orb
- * - 'extra_tea': Radiant Golden Steaming Tea Restore Cup
  */
 export function createPowerUpMesh(kind: PowerUpKind): THREE.Group {
   const group = new THREE.Group();
@@ -938,7 +1131,6 @@ export function createPowerUpMesh(kind: PowerUpKind): THREE.Group {
     chai_board: 0x34d399,
     coin_magnet: 0xf5c851,
     kadak_boost: 0xfb923c,
-    extra_tea: 0x22c55e,
   };
 
   const halo = new THREE.Mesh(
@@ -1035,56 +1227,54 @@ export function createPowerUpMesh(kind: PowerUpKind): THREE.Group {
     return group;
   }
 
-  if (kind === 'kadak_boost') {
-    const core = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.38, 0),
-      new THREE.MeshStandardMaterial({
-        color: 0xf97316,
-        emissive: 0xea580c,
-        emissiveIntensity: 0.85,
-        roughness: 0.18,
-        metalness: 0.35,
-      })
-    );
-    core.scale.set(0.88, 1.35, 0.88);
-    group.add(core);
+  // 'kadak_boost' — Fiery orange-gold speed boost crystal
+  const core = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.38, 0),
+    new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xea580c,
+      emissiveIntensity: 0.85,
+      roughness: 0.18,
+      metalness: 0.35,
+    })
+  );
+  core.scale.set(0.88, 1.35, 0.88);
+  group.add(core);
 
-    const flameRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.46, 0.055, 8, 20),
-      new THREE.MeshBasicMaterial({ color: 0xfde047 })
-    );
-    flameRing.rotation.x = Math.PI / 3;
-    group.add(flameRing);
-    return group;
-  }
-
-  // 'extra_tea' — Radiant golden steaming restore kulhad cup
-  const cup = createSteamingTeaCupMesh();
-  cup.scale.setScalar(1.08);
-  group.add(cup);
+  const flameRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.46, 0.055, 8, 20),
+    new THREE.MeshBasicMaterial({ color: 0xfde047 })
+  );
+  flameRing.rotation.x = Math.PI / 3;
+  group.add(flameRing);
   return group;
 }
 
-/** Bimetallic Indian Rupee Coin (₹5 or larger glowing ₹10) for Leg 1 Tea Shop budget */
-export function createRupeeCoinMesh(coinMap: THREE.CanvasTexture, isTen = false): THREE.Group {
+/** Authentic Indian Rupee Coin (smaller silver ₹1/₹2, brass-gold ₹5, larger glowing bimetallic ₹10) */
+export function createRupeeCoinMesh(
+  coinMap: THREE.CanvasTexture,
+  value: 1 | 2 | 5 | 10 = 5
+): THREE.Group {
   const group = new THREE.Group();
-  const radius = isTen ? 0.48 : 0.41;
-  const geo = new THREE.CylinderGeometry(radius, radius, 0.11, 20);
+  const isTen = value === 10;
+  const isSmallSilver = value === 1 || value === 2;
+  const radius = isTen ? 0.48 : value === 5 ? 0.41 : value === 2 ? 0.35 : 0.32;
+  const geo = new THREE.CylinderGeometry(radius, radius, isSmallSilver ? 0.08 : 0.11, 20);
   geo.rotateZ(Math.PI / 2);
   geo.rotateY(Math.PI / 2);
   const edgeMat = new THREE.MeshStandardMaterial({
-    color: isTen ? 0xf8fafc : 0xe2e8f0,
+    color: isSmallSilver ? 0xe2e8f0 : isTen ? 0xf8fafc : 0xf5c542,
     metalness: 0.88,
     roughness: 0.2,
-    emissive: isTen ? 0xb45309 : 0x475569,
-    emissiveIntensity: isTen ? 0.35 : 0.16,
+    emissive: isTen ? 0xb45309 : isSmallSilver ? 0x334155 : 0x78350f,
+    emissiveIntensity: isTen ? 0.36 : isSmallSilver ? 0.12 : 0.22,
   });
   const faceMat = new THREE.MeshStandardMaterial({
     map: coinMap,
-    metalness: 0.68,
+    metalness: isSmallSilver ? 0.78 : 0.68,
     roughness: 0.22,
-    emissive: isTen ? 0x92400e : 0x6b4508,
-    emissiveIntensity: isTen ? 0.38 : 0.22,
+    emissive: isTen ? 0x92400e : isSmallSilver ? 0x1e293b : 0x6b4508,
+    emissiveIntensity: isTen ? 0.38 : isSmallSilver ? 0.14 : 0.24,
   });
   const disc = new THREE.Mesh(geo, [edgeMat, faceMat, faceMat]);
   group.add(disc);
@@ -1092,7 +1282,7 @@ export function createRupeeCoinMesh(coinMap: THREE.CanvasTexture, isTen = false)
   if (isTen) {
     const glintRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.56, 0.032, 8, 22),
-      new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.72 })
+      new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.74 })
     );
     group.add(glintRing);
   }
@@ -1131,7 +1321,7 @@ export function createTechCoinMesh(techCoinMap: THREE.CanvasTexture): THREE.Grou
 
 /** Legacy alias */
 export function createCoinMesh(coinMap: THREE.CanvasTexture): THREE.Group {
-  return createRupeeCoinMesh(coinMap, false);
+  return createRupeeCoinMesh(coinMap, 5);
 }
 
 function makeBazaarWorker(shirtColor: number): THREE.Group {

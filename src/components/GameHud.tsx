@@ -41,12 +41,6 @@ const POWERUP_META: Record<
     bgClass: 'bg-orange-500 text-[#260f04]',
     borderClass: 'border-orange-200',
   },
-  extra_tea: {
-    name: 'Extra Tea',
-    accent: '#4ade80',
-    bgClass: 'bg-emerald-500 text-[#062114]',
-    borderClass: 'border-emerald-200',
-  },
 };
 
 export const GameHud: React.FC<GameHudProps> = ({
@@ -188,8 +182,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 ) : (
                   <ShieldWardIcon active={false} className="w-3.5 h-3.5 opacity-60" />
                 )}
-                <span className="text-[11px] text-amber-200/85 ml-0.5 truncate max-w-[130px]">
-                  {stats.difficultyLabel} · {stats.sceneryName.split(' ')[0]}
+                <span className="text-[11px] text-amber-200/85 ml-0.5 truncate max-w-[145px]">
+                  {stats.difficultyLabel}
+                  {stats.weatherId !== 'clear'
+                    ? ` · ${stats.weatherLabel}`
+                    : ` · ${stats.sceneryName.split(' ')[0]}`}
                 </span>
               </div>
             </div>
@@ -361,9 +358,29 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
+      {/* RANDOM INDIAN WEATHER FORECAST TOAST */}
+      {stats.weatherToastText && phase === 'playing' && (
+        <div
+          key={stats.weatherToastText}
+          className="fixed top-[14%] sm:top-[15%] left-1/2 -translate-x-1/2 pointer-events-none z-20 px-3 max-w-[92vw]"
+        >
+          <div
+            className="rounded-xl bg-[#140d09]/92 border-2 px-3.5 py-1.5 shadow-xl text-center"
+            style={{ borderColor: stats.weatherAccentHex }}
+          >
+            <span
+              className="font-display font-extrabold text-xs sm:text-sm tracking-wide whitespace-nowrap"
+              style={{ color: stats.weatherAccentHex }}
+            >
+              {stats.weatherToastText}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* TRANSIENT BANNER & HINGLISH COMIC SPEECH BUBBLE */}
       {stats.bannerText && (
-        <div className="fixed top-[20%] left-1/2 -translate-x-1/2 text-center pointer-events-none px-4 max-w-lg">
+        <div className="fixed top-[22%] left-1/2 -translate-x-1/2 text-center pointer-events-none px-4 max-w-lg">
           <div className="font-display font-extrabold text-xl sm:text-3xl text-amber-300 hud-stroke leading-tight">
             {stats.bannerText}
           </div>
@@ -378,7 +395,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {stats.calloutText && !stats.bannerText && (
         <div
           key={stats.calloutText}
-          className="comic-callout fixed top-[21%] left-1/2 pointer-events-none px-3 max-w-[92vw]"
+          className="comic-callout fixed top-[23%] left-1/2 pointer-events-none px-3 max-w-[92vw]"
         >
           <div
             className="rounded-xl bg-[#18100b]/92 border-2 px-3.5 py-1.5 shadow-xl text-center"
@@ -439,14 +456,52 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* BOTTOM ROW: Status Warnings + Thumb-Ergonomic Stored Power-Up / Ability Button */}
-      <div className="flex items-end justify-between w-full max-w-6xl mx-auto pb-1">
-        <div className="flex flex-col gap-1">
-          {stats.stumbleWarning && phase === 'playing' && (
-            <div className="rounded-lg bg-rose-950/92 border border-rose-400/70 px-3 py-1.5 text-xs font-bold text-rose-100">
-              Needy Customers on your heels! Don&apos;t stumble!
+      {/* BOTTOM ROW: Status Warnings + Rear-View Chaser Proximity Indicator + Stored Power-Up Button */}
+      <div className="flex items-end justify-between gap-2 w-full max-w-6xl mx-auto pb-1">
+        <div className="flex flex-col gap-1 min-w-0">
+          {phase === 'playing' && !stats.customersPacified && (
+            <div
+              className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 shadow-lg transition-colors ${
+                stats.stumbleWarning || stats.customerProximity > 0.62
+                  ? 'bg-rose-950/94 border-rose-400/85 animate-pulse'
+                  : stats.customerProximity > 0.34
+                    ? 'bg-[#28150c]/90 border-amber-400/70'
+                    : 'bg-[#18100b]/84 border-amber-300/30'
+              }`}
+            >
+              <div className="flex items-center gap-1 text-sm sm:text-base leading-none" aria-hidden="true">
+                <span>💻</span>
+                <span>🖨️</span>
+                <span>💢</span>
+              </div>
+              <div className="flex flex-col leading-tight min-w-[78px]">
+                <span
+                  className={`text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wide whitespace-nowrap ${
+                    stats.stumbleWarning || stats.customerProximity > 0.62
+                      ? 'text-rose-200'
+                      : 'text-amber-200'
+                  }`}
+                >
+                  {stats.stumbleWarning || stats.customerProximity > 0.62
+                    ? 'RIGHT BEHIND YOU!'
+                    : 'Chasers Behind'}
+                </span>
+                <div className="mt-0.5 w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-150 ${
+                      stats.stumbleWarning || stats.customerProximity > 0.62
+                        ? 'bg-rose-500'
+                        : stats.customerProximity > 0.34
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                    }`}
+                    style={{ width: `${Math.round(Math.min(1, Math.max(0.14, stats.customerProximity)) * 100)}%` }}
+                  />
+                </div>
+              </div>
             </div>
           )}
+
           {stats.teaRushTimer > 0 && phase === 'playing' && (
             <div className="rounded-lg bg-[#241509]/90 border border-orange-400/60 px-3 py-1 text-xs font-bold text-orange-300">
               {stats.teaTasteLabel} Rush · {stats.teaRushTimer.toFixed(1)}s
@@ -459,7 +514,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             type="button"
             onClick={onTriggerAbility}
             disabled={!abilityReady}
-            className={`pointer-events-auto flex items-center gap-2 px-4 py-3 rounded-xl font-bold text-sm border-2 transition-all cursor-pointer shadow-xl ${
+            className={`pointer-events-auto flex items-center gap-2 px-4 py-3 rounded-xl font-bold text-sm border-2 transition-all cursor-pointer shadow-xl shrink-0 ${
               storedKind
                 ? `${POWERUP_META[storedKind].bgClass} ${POWERUP_META[storedKind].borderClass} active:scale-95`
                 : abilityActive

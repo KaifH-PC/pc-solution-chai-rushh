@@ -1488,23 +1488,29 @@ export function knockOutChaser(member: NeedyCustomerMember, pushDirX = 1): void 
   member.respawnTimer = 1.65 + Math.random() * 0.9;
 }
 
-/** Spawns a fresh angry customer leaping off the flanking sidewalk ahead to join the chase */
+/**
+ * Spawns a fresh angry customer on the left/right flanking sidewalk slightly BEHIND or BESIDE the player
+ * so they merge into the chase behind the runner—NEVER directly in front of the player's running lane!
+ */
 export function spawnSidewalkRelayChaser(
   member: NeedyCustomerMember,
+  baseZ = 4.2,
   side?: -1 | 1
 ): void {
   const s: -1 | 1 = side ?? (Math.random() < 0.5 ? -1 : 1);
   member.status = 'sidewalk_enter';
   member.sidewalkSide = s;
-  member.worldX = s * 5.65;
+  member.worldX = s * 5.35;
   member.worldY = 0.26;
-  member.worldZ = -18 - Math.random() * 10;
+  // Strictly >= 1.85 (behind/beside player at z=0) so relay chasers never ghost in front of the runner!
+  member.worldZ = Math.max(1.85, baseZ + 0.35 + Math.random() * 1.9);
   member.vx = 0;
   member.vy = 0;
   member.vz = 0;
   member.rotX = 0;
   member.rotZ = 0;
   member.root.visible = true;
+  member.root.position.set(member.worldX, member.worldY, member.worldZ);
   member.bodyPivot.rotation.set(0, 0, 0);
 }
 
@@ -1519,7 +1525,7 @@ export function animateNeedyCustomerPack(
     runSpeed?: number;
   }
 ): void {
-  const { mode, t, dt = 0.016, targetX, baseZ, runSpeed = 20 } = opts;
+  const { mode, t, dt = 0.016, targetX, baseZ } = opts;
   if (mode === 'hidden') {
     pack.root.visible = false;
     return;
@@ -1609,7 +1615,14 @@ export function animateNeedyCustomerPack(
       m.badgeSprite.visible = true;
       m.dustPuff.visible = false;
       m.bodyPivot.rotation.set(0, 0, 0);
-      m.root.rotation.y = mode === 'overshoot_uturn' ? Math.PI + Math.sin(t * 14 + idx) * 0.45 : idx === 0 ? 0.5 : idx === 2 ? -0.5 : 0;
+      m.root.rotation.y =
+        mode === 'overshoot_uturn'
+          ? Math.PI + Math.sin(t * 14 + idx) * 0.45
+          : idx === 0
+            ? 0.5
+            : idx === 2
+              ? -0.5
+              : 0;
       m.bodyPivot.position.y = Math.abs(Math.sin(t * 14 + idx)) * 0.12;
       m.leftArm.rotation.set(-2.2, 0, 0.38);
       m.rightArm.rotation.set(-2.3, 0, -0.38);
@@ -1618,7 +1631,7 @@ export function animateNeedyCustomerPack(
       return;
     }
 
-    // === ACTIVE CHASE MODE WITH PHYSICAL KNOCKBACK & SIDEWALK RELAY ===
+    // === ACTIVE CHASE MODE WITH PHYSICAL KNOCKBACK & BEHIND-PLAYER SIDEWALK RELAY ===
     m.badgeSprite.visible = true;
     m.badgeSprite.position.y = 2.28 + Math.sin(t * 8 + m.phaseOffset) * 0.08;
 
@@ -1646,22 +1659,24 @@ export function animateNeedyCustomerPack(
 
       m.respawnTimer -= dt;
       if (m.respawnTimer <= 0 || m.worldZ > 15) {
-        spawnSidewalkRelayChaser(m);
+        spawnSidewalkRelayChaser(m, baseZ);
       }
       return;
     }
 
     if (m.status === 'sidewalk_enter') {
-      // Fresh angry customer leaps off flanking sidewalk ahead and merges into the chase behind the player!
-      m.worldZ += runSpeed * 0.72 * dt;
+      // Fresh angry customer leaps off flanking sidewalk BESIDE/BEHIND player and merges directly into the chase!
       const desiredX = THREE.MathUtils.clamp(targetX + m.baseOffsetX, -3.5, 3.5);
-      m.worldX = THREE.MathUtils.lerp(m.worldX, desiredX, Math.min(1, dt * 3.8));
+      const desiredZ = Math.max(1.75, baseZ + m.baseOffsetZ);
+      m.worldX = THREE.MathUtils.lerp(m.worldX, desiredX, Math.min(1, dt * 4.4));
+      m.worldZ = THREE.MathUtils.lerp(m.worldZ, desiredZ, Math.min(1, dt * 4.8));
       m.worldY = Math.max(0, m.worldY - dt * 1.4);
       m.root.position.set(m.worldX, m.worldY, m.worldZ);
-      // Face toward road & then pivot to chase behind runner
-      const inwardAngle = m.sidewalkSide > 0 ? -Math.PI * 0.65 : Math.PI * 0.65;
-      m.root.rotation.y = m.worldZ > -2 ? Math.PI : inwardAngle;
-      m.bodyPivot.rotation.set(0, 0, 0);
+
+      // Angled leap inward from curb toward the runner's heels, never forward of z = 0
+      const inwardBias = m.sidewalkSide > 0 ? -0.42 : 0.42;
+      m.root.rotation.y = Math.PI + inwardBias * Math.min(1, Math.abs(m.worldX - desiredX) * 0.4);
+      m.bodyPivot.rotation.set(0.16, 0, 0);
 
       const stride = Math.sin(ph * 1.12);
       m.bodyPivot.position.y = Math.abs(Math.cos(ph * 1.12)) * 0.16;
@@ -1674,7 +1689,7 @@ export function animateNeedyCustomerPack(
       m.dustPuff.scale.setScalar(0.55 + dCycle * 0.8);
       m.dustPuff.position.set(0, 0.12 + dCycle * 0.16, 0.3);
 
-      if (m.worldZ >= baseZ + m.baseOffsetZ - 0.35) {
+      if (Math.abs(m.worldX - desiredX) < 0.45) {
         m.status = 'chasing';
         m.worldY = 0;
       }

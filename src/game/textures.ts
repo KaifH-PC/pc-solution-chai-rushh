@@ -561,19 +561,61 @@ export function createKhataBookTexture(anisotropy: number): THREE.CanvasTexture 
   return finalizeTexture(canvas, anisotropy, true, 1, 1);
 }
 
-/** Bimetallic Indian Rupee Coin (silver outer ring + warm gold center with crisp ₹5 or ₹10 emblem) */
-export function createRupeeCoinTexture(anisotropy: number, value: 5 | 10): THREE.CanvasTexture {
+/** Authentic Indian Rupee Coin textures: ₹1 & ₹2 stainless silver, ₹5 brass-gold, ₹10 bimetallic silver-gold */
+export function createRupeeCoinTexture(
+  anisotropy: number,
+  value: 1 | 2 | 5 | 10
+): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 256);
-  // Outer silver-nickel ring
+
+  if (value === 1 || value === 2) {
+    // Crisp stainless steel silver ₹1 / ₹2 coin
+    const steelGrad = ctx.createRadialGradient(108, 100, 18, 128, 128, 128);
+    steelGrad.addColorStop(0, '#ffffff');
+    steelGrad.addColorStop(0.55, '#cbd5e1');
+    steelGrad.addColorStop(1, '#475569');
+    ctx.fillStyle = steelGrad;
+    ctx.fillRect(0, 0, 256, 256);
+
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.arc(128, 128, 102, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(128, 128, 88, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 100px sans-serif';
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(`₹${value}`, 131, 134);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillText(`₹${value}`, 127, 130);
+
+    return finalizeTexture(canvas, anisotropy, true, 1, 1);
+  }
+
+  // Outer silver-nickel ring (for ₹5 subtle rim / ₹10 full bimetallic ring)
   const outerGrad = ctx.createRadialGradient(112, 104, 30, 128, 128, 128);
-  outerGrad.addColorStop(0, '#f8fafc');
-  outerGrad.addColorStop(0.65, '#cbd5e1');
-  outerGrad.addColorStop(1, '#64748b');
+  if (value === 10) {
+    outerGrad.addColorStop(0, '#f8fafc');
+    outerGrad.addColorStop(0.65, '#cbd5e1');
+    outerGrad.addColorStop(1, '#64748b');
+  } else {
+    outerGrad.addColorStop(0, '#fef08a');
+    outerGrad.addColorStop(0.65, '#d99a26');
+    outerGrad.addColorStop(1, '#784409');
+  }
   ctx.fillStyle = outerGrad;
   ctx.fillRect(0, 0, 256, 256);
 
   // Subtle milled notch ticks around rim
-  ctx.strokeStyle = 'rgba(51, 65, 85, 0.55)';
+  ctx.strokeStyle = value === 10 ? 'rgba(51, 65, 85, 0.55)' : 'rgba(120, 53, 15, 0.45)';
   ctx.lineWidth = 4;
   for (let i = 0; i < 24; i++) {
     const a = (i / 24) * Math.PI * 2;
@@ -583,8 +625,8 @@ export function createRupeeCoinTexture(anisotropy: number, value: 5 | 10): THREE
     ctx.stroke();
   }
 
-  // Inner brass/gold core (extra bright & larger on ₹10 coin!)
-  const innerRadius = value === 10 ? 94 : 86;
+  // Inner brass/gold core
+  const innerRadius = value === 10 ? 92 : 98;
   const innerGrad = ctx.createRadialGradient(116, 108, 12, 128, 128, innerRadius);
   if (value === 10) {
     innerGrad.addColorStop(0, '#fff7c2');

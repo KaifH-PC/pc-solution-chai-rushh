@@ -12,13 +12,14 @@
  *     whenever a cutscene video plays, when muted, when paused, or when a run ends.
  */
 
-import { GamePhase } from './types';
+import { GamePhase, WeatherId } from './types';
 
 export interface AmbientMixState {
   phase: GamePhase;
   speedRatio: number; // 0..1
   customerProximity: number; // 0 (far) .. 1 (right behind runner!)
   customersPacified?: boolean;
+  weather?: WeatherId;
 }
 
 export type SpeakerStyle = 'customer_urgent' | 'customer_whiny' | 'boss' | 'shopkeeper' | 'happy_customer';
@@ -38,11 +39,14 @@ export class GameAudio {
   private musicGain: GainNode | null = null;
   private trafficGain: GainNode | null = null;
   private murmurGain: GainNode | null = null;
+  private weatherGain: GainNode | null = null;
+  private weatherFilter: BiquadFilterNode | null = null;
   private sfxGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
   private roadRumbleSource: AudioBufferSourceNode | null = null;
   private crowdMurmurSource: AudioBufferSourceNode | null = null;
+  private weatherSource: AudioBufferSourceNode | null = null;
   private engineOsc: OscillatorNode | null = null;
   private engineLfo: OscillatorNode | null = null;
   private murmurLfo: OscillatorNode | null = null;
@@ -55,11 +59,13 @@ export class GameAudio {
     speedRatio: 0.2,
     customerProximity: 0.15,
     customersPacified: false,
+    weather: 'clear',
   };
 
   private musicTimer = 0;
   private musicStep = 0;
   private hornCooldown = 2.8;
+  private thunderCooldown = 5.5;
   private chaseFootstepCooldown = 0.7;
   private voiceAmbientCooldown = 3.2;
 
@@ -148,6 +154,10 @@ export class GameAudio {
       this.murmurGain.gain.value = 0.0;
       this.murmurGain.connect(this.masterGain);
 
+      this.weatherGain = this.ctx.createGain();
+      this.weatherGain.gain.value = 0.0;
+      this.weatherGain.connect(this.masterGain);
+
       this.sfxGain = this.ctx.createGain();
       this.sfxGain.gain.value = 0.8;
       this.sfxGain.connect(this.masterGain);
@@ -215,6 +225,7 @@ export class GameAudio {
     const now = this.ctx.currentTime;
     this.trafficGain?.gain.setTargetAtTime(0, now, 0.03);
     this.murmurGain?.gain.setTargetAtTime(0, now, 0.03);
+    this.weatherGain?.gain.setTargetAtTime(0, now, 0.03);
     this.musicGain?.gain.setTargetAtTime(0, now, 0.03);
   }
 
@@ -301,6 +312,7 @@ export class GameAudio {
     try {
       this.roadRumbleSource?.stop();
       this.crowdMurmurSource?.stop();
+      this.weatherSource?.stop();
       this.engineOsc?.stop();
       this.engineLfo?.stop();
       this.murmurLfo?.stop();
@@ -309,6 +321,8 @@ export class GameAudio {
     }
     this.roadRumbleSource = null;
     this.crowdMurmurSource = null;
+    this.weatherSource = null;
+    this.weatherFilter = null;
     this.engineOsc = null;
     this.engineLfo = null;
     this.murmurLfo = null;
@@ -410,6 +424,24 @@ export class GameAudio {
     mLfo.start();
     this.crowdMurmurSource = murmur;
     this.murmurLfo = mLfo;
+
+    // 4. Procedural Indian weather bed (Monsoon rain hiss / Summer Loo wind / Winter chill breeze)
+    if (this.weatherGain) {
+      const weatherSrc = this.ctx.createBufferSource();
+      weatherSrc.buffer = this.noiseBuffer;
+      weatherSrc.loop = true;
+
+      const wFilter = this.ctx.createBiquadFilter();
+      wFilter.type = 'bandpass';
+      wFilter.frequency.value = 1800;
+      wFilter.Q.value = 0.7;
+
+      weatherSrc.connect(wFilter);
+      wFilter.connect(this.weatherGain);
+      weatherSrc.start();
+      this.weatherSource = weatherSrc;
+      this.weatherFilter = wFilter;
+    }
   }
 
   public tick(dt: number, state: AmbientMixState): void {
@@ -446,6 +478,29 @@ export class GameAudio {
     this.murmurGain?.gain.setTargetAtTime(targetMurmur, now, 0.14);
     this.musicGain?.gain.setTargetAtTime(targetMusic, now, 0.14);
 
+    // Dynamic weather ambience bed during active runs
+    const activeWeather = state.weather ?? 'clear';
+    if (this.weatherGain && this.weatherFilter) {
+      if (isPlaying && activeWeather === 'monsoon') {
+        this.weatherFilter.type = 'bandpass';
+        this.weatherFilter.frequency.setTargetAtTime(2200, now, 0.25);
+        this.weatherFilter.Q.setTargetAtTime(0.65, now, 0.25);
+        this.weatherGain.gain.setTargetAtTime(0.16, now, 0.25);
+      } else if (isPlaying && activeWeather === 'summer_loo') {
+        this.weatherFilter.type = 'bandpass';
+        this.weatherFilter.frequency.setTargetAtTime(480 + Math.sin(now * 1.4) * 140, now, 0.2);
+        this.weatherFilter.Q.setTargetAtTime(1.5, now, 0.25);
+        this.weatherGain.gain.setTargetAtTime(0.14, now, 0.25);
+      } else if (isPlaying && activeWeather === 'winter_fog') {
+        this.weatherFilter.type = 'highpass';
+        this.weatherFilter.frequency.setTargetAtTime(880, now, 0.25);
+        this.weatherFilter.Q.setTargetAtTime(0.8, now, 0.25);
+        this.weatherGain.gain.setTargetAtTime(0.06, now, 0.25);
+      } else {
+        this.weatherGain.gain.setTargetAtTime(0, now, 0.15);
+      }
+    }
+
     if (this.engineOsc) {
       const targetFreq = isPlaying ? 56 + state.speedRatio * 28 : 48;
       this.engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.18);
@@ -462,12 +517,20 @@ export class GameAudio {
       }
     }
 
-    // 2. Occasional subtle distant Indian street horn / cycle bell accents underneath gameplay SFX
+    // 2. Occasional subtle distant Indian street horn / cycle bell accents + Monsoon distant thunder
     if (isPlaying) {
       this.hornCooldown -= dt;
       if (this.hornCooldown <= 0) {
         this.playDistantStreetAccent();
         this.hornCooldown = 2.6 + Math.random() * 2.8;
+      }
+
+      if (activeWeather === 'monsoon') {
+        this.thunderCooldown -= dt;
+        if (this.thunderCooldown <= 0) {
+          this.playDistantThunder();
+          this.thunderCooldown = 7.5 + Math.random() * 6.5;
+        }
       }
     }
 
@@ -606,6 +669,33 @@ export class GameAudio {
       osc.start(now);
       osc.stop(now + 0.36);
     }
+  }
+
+  /** Soft rolling distant Monsoon thunder rumble mixed cleanly below gameplay SFX */
+  public playDistantThunder(): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.isSilenced()) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(140, now);
+    filter.frequency.exponentialRampToValueAtTime(52, now + 1.8);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.18);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.65);
+    gain.gain.linearRampToValueAtTime(0.19, now + 0.95);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.9);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 1.95);
   }
 
   private playCustomerFootsteps(proximity: number): void {

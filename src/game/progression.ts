@@ -22,6 +22,9 @@ import {
   StreetPhase,
   TEA_TASTE_TIERS,
   TeaTasteTier,
+  WEATHER_LIST,
+  WeatherConfig,
+  WeatherId,
 } from './types';
 
 export const SAVE_STORAGE_KEY = 'pc_solution_chai_rush_v2';
@@ -102,6 +105,15 @@ export function getDifficultyPhaseNumber(id: DifficultyId): number {
   return 3;
 }
 
+export function getWeatherConfig(id: WeatherId): WeatherConfig {
+  return WEATHER_LIST.find((w) => w.id === id) ?? WEATHER_LIST[0];
+}
+
+export function rollRandomWeather(rng: () => number = Math.random): WeatherConfig {
+  const idx = Math.floor(rng() * WEATHER_LIST.length) % WEATHER_LIST.length;
+  return WEATHER_LIST[idx];
+}
+
 export function createDefaultSaveData(): SaveData {
   return {
     coins: 240,
@@ -122,6 +134,7 @@ export function createDefaultSaveData(): SaveData {
     equippedAbility: 'tea_shield',
     unlockedAbilities: ['tea_shield'],
     muted: false,
+    hapticsEnabled: true,
     hasSeenControlsHint: false,
   };
 }
@@ -219,6 +232,8 @@ export function loadSaveData(): SaveData {
       equippedAbility,
       unlockedAbilities,
       muted: Boolean(parsed.muted),
+      hapticsEnabled:
+        typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : true,
       hasSeenControlsHint: Boolean(parsed.hasSeenControlsHint),
     };
   } catch {
@@ -972,26 +987,19 @@ export function generateSegmentPattern(
     return true;
   };
 
-  // Segments 1..2: Welcoming runway with starter currency & first steaming Tea Cup
+  // Segments 1..2: Clean runway with ZERO center-lane Rupee coins on Leg 1 so players can stay at ₹0!
   if (segmentIndex < 3) {
     if (segmentIndex === 1) {
       if (leg === 'to_teashop') {
-        // Starter ₹10 (two ₹5 coins) so players immediately see bimetallic ₹ coins
+        // Optional side-lane ₹1 & ₹2 coins so avoiding coins is 100% possible right from second 0
+        const sideLane = rng() < 0.5 ? 0 : 2;
         pickups.push({
-          lane: 1,
-          zOffset: -5.2,
+          lane: sideLane,
+          zOffset: -10.5,
           y: 0.95,
           type: 'coin',
-          currencyKind: 'rupee_5',
-          currencyValue: 5,
-        });
-        pickups.push({
-          lane: 1,
-          zOffset: -11.4,
-          y: 0.95,
-          type: 'coin',
-          currencyKind: 'rupee_5',
-          currencyValue: 5,
+          currencyKind: 'rupee_1',
+          currencyValue: 1,
         });
       } else {
         for (let i = 0; i < 4; i++) {
@@ -1006,8 +1014,9 @@ export function generateSegmentPattern(
         }
       }
     } else {
+      const teaLane = leg === 'to_teashop' ? (rng() < 0.5 ? 0 : 2) : 1;
       pickups.push({
-        lane: 1,
+        lane: teaLane,
         zOffset: -12.5,
         y: 1.2,
         type: 'teacup',
@@ -1121,9 +1130,11 @@ export function generateSegmentPattern(
 
   // === DUAL-CURRENCY PICKUP SPAWNING ===
   if (leg === 'to_teashop') {
-    // LEG 1: Floating Indian Rupees (₹5 on standard lines, ₹10 ONLY on risky jump/slide/combo/weave lines!)
+    // LEG 1 RUPEE ECONOMY (~40% reduced total density):
+    // - Standard/safe paths: ONLY smaller ₹1 and ₹2 coins (placed sparsely so players can dodge & finish with ₹0).
+    // - ₹5 and ₹10 coins: STRICTLY reserved for high-risk jump arcs, slide tunnels, jump-slide combos, or tight traffic-weave lanes!
     if (safeLaneAction === 'jump_slide_combo') {
-      // High-skill Jump-Slide combo rewards a gleaming ₹10 at the jump peak + ₹5 under the slide!
+      // High-skill Jump-Slide combo rewards ₹10 at the jump peak + ₹5 under the slide!
       pickups.push({
         lane: safeLane,
         zOffset: -4.2,
@@ -1132,56 +1143,70 @@ export function generateSegmentPattern(
         currencyKind: 'rupee_10',
         currencyValue: 10,
       });
-      pickups.push({
-        lane: safeLane,
-        zOffset: -13.0,
-        y: 0.62,
-        type: 'coin',
-        currencyKind: 'rupee_5',
-        currencyValue: 5,
-      });
+      if (segmentIndex % 2 === 0) {
+        pickups.push({
+          lane: safeLane,
+          zOffset: -13.0,
+          y: 0.62,
+          type: 'coin',
+          currencyKind: 'rupee_5',
+          currencyValue: 5,
+        });
+      }
     } else if (safeLaneAction === 'jump') {
-      // Risky jump peak: ₹10 on odd segments, ₹5 on even segments
-      const isTen = segmentIndex % 3 === 1;
-      pickups.push({
-        lane: safeLane,
-        zOffset: -8.0,
-        y: 2.32,
-        type: 'coin',
-        currencyKind: isTen ? 'rupee_10' : 'rupee_5',
-        currencyValue: isTen ? 10 : 5,
-      });
+      // High-risk jump peak: ₹10 (rarer) or ₹5 on jump arc
+      if (segmentIndex % 2 === 1) {
+        const isTen = segmentIndex % 6 === 1;
+        pickups.push({
+          lane: safeLane,
+          zOffset: -8.0,
+          y: 2.34,
+          type: 'coin',
+          currencyKind: isTen ? 'rupee_10' : 'rupee_5',
+          currencyValue: isTen ? 10 : 5,
+        });
+      }
     } else if (safeLaneAction === 'slide') {
-      // Risky slide under overhead banner/cable
-      const isTen = segmentIndex % 4 === 2;
-      pickups.push({
-        lane: safeLane,
-        zOffset: -8.0,
-        y: 0.62,
-        type: 'coin',
-        currencyKind: isTen ? 'rupee_10' : 'rupee_5',
-        currencyValue: isTen ? 10 : 5,
-      });
+      // High-risk slide tunnel under overhead banner/cable
+      if (segmentIndex % 2 === 0) {
+        const isTen = segmentIndex % 8 === 4;
+        pickups.push({
+          lane: safeLane,
+          zOffset: -8.0,
+          y: 0.62,
+          type: 'coin',
+          currencyKind: isTen ? 'rupee_10' : 'rupee_5',
+          currencyValue: isTen ? 10 : 5,
+        });
+      }
     } else if (isVehicleWave && blockedLanes.size >= 1) {
-      // Risky weave past oncoming traffic: place a single ₹5 or ₹10 in the tight open lane
-      const isTen = blockedLanes.size >= 2 && segmentIndex % 2 === 1;
+      // Tight traffic-weave lane past oncoming vehicles: ₹5 (or ₹10 if 2 lanes are blocked!)
+      if (segmentIndex % 3 !== 0) {
+        const isTen = blockedLanes.size >= 2 && segmentIndex % 4 === 1;
+        pickups.push({
+          lane: safeLane,
+          zOffset: -9.2,
+          y: 1.0,
+          type: 'coin',
+          currencyKind: isTen ? 'rupee_10' : 'rupee_5',
+          currencyValue: isTen ? 10 : 5,
+        });
+      }
+    } else if (segmentIndex % 3 === 0) {
+      // Standard/safe path: ONLY smaller ₹1 or ₹2 coins on an alternate lane (never blocking all clear lines!)
+      const openSafeLanes = [0, 1, 2].filter((l) => !blockedLanes.has(l));
+      const coinLane =
+        openSafeLanes.length > 1
+          ? openSafeLanes.find((l) => l !== 1) ?? openSafeLanes[0]
+          : safeLane;
+      const isTwo = segmentIndex % 6 === 0;
       pickups.push({
-        lane: safeLane,
-        zOffset: -9.2,
-        y: 1.0,
-        type: 'coin',
-        currencyKind: isTen ? 'rupee_10' : 'rupee_5',
-        currencyValue: isTen ? 10 : 5,
-      });
-    } else if (segmentIndex % 6 === 1) {
-      // Occasional calm-lane ₹5 coin so casual players still build ₹15-₹25 reliably
-      pickups.push({
-        lane: safeLane,
-        zOffset: -8.6,
+        lane: coinLane,
+        zOffset: -8.8,
         y: 0.95,
         type: 'coin',
-        currencyKind: 'rupee_5',
-        currencyValue: 5,
+        currencyKind: isTwo ? 'rupee_2' : 'rupee_1',
+        currencyValue: isTwo ? 2 : 1,
       });
     }
   } else {
@@ -1236,12 +1261,11 @@ export function generateSegmentPattern(
     }
   }
 
-  // Periodic glowing 3D collectible lane Power-Ups cycling all 4 kinds cleanly
+  // Periodic glowing 3D collectible lane Power-Ups cycling the 3 active lane power-ups cleanly
   const powerUpCycle: readonly PowerUpKind[] = [
     'chai_board',
     'coin_magnet',
     'kadak_boost',
-    'extra_tea',
   ];
   const spawnPowerUp = segmentIndex >= 4 && segmentIndex % 8 === 4;
   if (spawnPowerUp) {

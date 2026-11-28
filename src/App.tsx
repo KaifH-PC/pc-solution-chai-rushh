@@ -77,11 +77,15 @@ const INITIAL_STATS: RunStats = {
   difficulty: 'easy',
   difficultyLabel: 'Easy',
   sceneryName: 'Morning Bazaar',
+  weatherId: 'clear',
+  weatherLabel: 'Clear Sky',
+  weatherToastText: null,
+  weatherAccentHex: '#fbbf24',
   streetPhase: 1,
   streetName: 'Morning Bazaar',
   leg: 'to_teashop',
   legDistance: 0,
-  legTargetDistance: 720,
+  legTargetDistance: 1000,
   legProgress: 0,
   leg1Rupees: 0,
   leg2TechCoins: 0,
@@ -105,7 +109,7 @@ const INITIAL_STATS: RunStats = {
   maxTeaHits: MAX_TEA_HITS,
   refillCount: 0,
   elapsedSec: 0,
-  parTimeSec: 84,
+  parTimeSec: 114,
   speed: 18.2,
   speedMultiplier: 1,
   teaRushTimer: 0,
@@ -283,6 +287,10 @@ export default function App() {
     applySaveUpdate((prev) => ({ ...prev, muted: !prev.muted }));
   }, [applySaveUpdate]);
 
+  const handleToggleHaptics = useCallback(() => {
+    applySaveUpdate((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }));
+  }, [applySaveUpdate]);
+
   const handleDismissHints = useCallback(() => {
     applySaveUpdate((prev) =>
       prev.hasSeenControlsHint ? prev : { ...prev, hasSeenControlsHint: true }
@@ -365,6 +373,7 @@ export default function App() {
             stats={stats}
             save={save}
             onResume={handleTogglePause}
+            onToggleHaptics={handleToggleHaptics}
             onNextPhase={handleNextPhase}
             onRetry={handleRetry}
             onOpenShop={() => setShopOpen(true)}
