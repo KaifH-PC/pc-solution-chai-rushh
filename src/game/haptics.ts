@@ -35,18 +35,23 @@ export class HapticsManager {
     this.pulse(15);
   }
 
-  /** Subtle micro-pulse (10ms) for Jump, Slide, Fast-Drop, or Lane Swipe */
+  /** Subtle micro-pulse (12ms) for Jump, Slide, Fast-Drop, or Lane Swipe */
   public move(): void {
-    this.pulse(10);
+    this.pulse(12);
   }
 
-  /** Medium double-tap ([30, 40, 30]) for Shield shatter or Near-miss */
+  /** Light celebratory pulse ([22, 28, 22]) for Near-Miss or Clean 90° Turn */
+  public nearMissOrTurn(): void {
+    this.pulse([22, 28, 22]);
+  }
+
+  /** Strong pulse ([60, 30, 80]) for Stumble, Pothole, Tight Gali Scrape, or Shield Shatter */
   public shieldOrNearMiss(): void {
-    this.pulse([30, 40, 30]);
+    this.pulse([60, 30, 80]);
   }
 
-  /** Heavy thud ([80, 40, 120]) for Crash, Wipeout, or Tea Spill */
+  /** Heavy rumble ([120, 40, 180]) for Heavy Crash, Assam Roadblock Impact, Tea Spill, or Wipeout */
   public crashOrSpill(): void {
-    this.pulse([80, 40, 120]);
+    this.pulse([120, 40, 180]);
   }
 }

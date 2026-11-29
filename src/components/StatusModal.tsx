@@ -1,16 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Home, Play, RotateCcw, ShoppingBag, Vibrate } from 'lucide-react';
 import {
   BOSS_PROFILE,
   BossVerdict,
   CHARACTERS,
+  EndingSfxKind,
   GamePhase,
   PC_SOLUTION_SHOP_IMAGE,
   PlayerMood,
   RunStats,
   SaveData,
 } from '../game/types';
-import { getDifficultyConfig } from '../game/progression';
+import { getDifficultyConfig, resolveEndingSfxKind } from '../game/progression';
 import { PortraitAvatar, TechCoinIcon } from './GameIcons';
 
 interface StatusModalProps {
@@ -23,6 +24,7 @@ interface StatusModalProps {
   onRetry: () => void;
   onOpenShop: () => void;
   onReturnTitle: () => void;
+  onPlayEndingSfx: (kind: EndingSfxKind) => void;
 }
 
 interface VerdictPresentation {
@@ -111,13 +113,17 @@ function getVerdictPresentation(
       };
     case 'scolded':
       return {
-        heading: 'Boss Scolded You For Being Late!',
+        heading: stats.walkedBackEmptyHanded
+          ? 'Walked Back Empty-Handed!'
+          : 'Boss Scolded You For Being Late!',
         moodLabel: 'SAD & EMBARRASSED',
-        subline: stats.paidWithUdhaar
-          ? 'Udhaar Khata Tab (+12s) made the chai arrive lukewarm!'
-          : stats.refillCount > 0
-            ? `Spilled & U-turned ${stats.refillCount}x — hands behind back while Boss lectures.`
-            : `Over ${stats.parTimeSec}s par time — head hung low outside PC Solution.`,
+        subline: stats.walkedBackEmptyHanded
+          ? 'Sharma Uncle cut off your Udhaar! Clear your khata tab next time!'
+          : stats.paidWithUdhaar
+            ? `Udhaar Khata Tab (+${stats.udhaarPenaltySec || 12}s) made the chai arrive lukewarm!`
+            : stats.refillCount > 0
+              ? `Spilled & U-turned ${stats.refillCount}x — hands behind back while Boss lectures.`
+              : `Over ${stats.parTimeSec}s par time — head hung low outside PC Solution.`,
         borderTone: 'border-amber-500/70',
         titleColor: 'text-amber-300',
         moodAccent: 'text-amber-300',
@@ -153,19 +159,31 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   onRetry,
   onOpenShop,
   onReturnTitle,
+  onPlayEndingSfx,
 }) => {
   // Brief 0.35s anti-double-tap guard so tapping Skip on the ending video never accidentally dismisses the card
   const [readyToTap, setReadyToTap] = useState(true);
+  const sfxPlayedRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (phase === 'stageclear' || phase === 'caught') {
       setReadyToTap(false);
       const timer = window.setTimeout(() => setReadyToTap(true), 350);
+
+      // Play outcome-specific synthesized Web Audio SFX the exact moment the Boss Verdict / Ending Card appears
+      const verdictKey = `${phase}:${stats.bossVerdict ?? 'none'}:${stats.score}`;
+      if (sfxPlayedRef.current !== verdictKey) {
+        sfxPlayedRef.current = verdictKey;
+        const kind = resolveEndingSfxKind(phase, stats.bossVerdict);
+        onPlayEndingSfx(kind);
+      }
+
       return () => window.clearTimeout(timer);
     }
+    sfxPlayedRef.current = null;
     setReadyToTap(true);
     return undefined;
-  }, [phase]);
+  }, [phase, stats.bossVerdict, stats.score, onPlayEndingSfx]);
 
   if (phase !== 'paused' && phase !== 'stageclear' && phase !== 'caught') {
     return null;
@@ -203,7 +221,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             >
               <span className="flex items-center gap-2">
                 <Vibrate className="w-4 h-4" />
-                <span>Haptics (Vibration)</span>
+                <span>Haptics &amp; Shake</span>
               </span>
               <span className="font-mono-num text-xs font-extrabold">
                 {save.hapticsEnabled ? 'ON' : 'OFF'}
@@ -256,7 +274,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               angry={view.bossAngry}
             />
             <div className="min-w-0">
-              <p className="text-[11px] sm:text-xs font-bold tracking-wide text-amber-200/80 truncate">
+              <p className="text-[11px] sm:text-xs font-bold tracking-wide text-amber-200/80 leading-snug">
                 {stats.difficultyLabel.toUpperCase()} · {stats.sceneryName.toUpperCase()} ·{' '}
                 <span className={view.moodAccent}>{view.moodLabel}</span>
               </p>
@@ -329,7 +347,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
 
         {/* Primary CTA + Secondary Actions */}
         <div className="mt-3.5 flex flex-wrap items-center gap-2">
-          {!isCaught ? (
+          {!isCaught && !stats.walkedBackEmptyHanded ? (
             <>
               <button
                 type="button"

@@ -134,3 +134,28 @@
 .tear-stream-r {
   animation: tearFall 0.72s linear 0.36s infinite;
 }
+
+@keyframes speedLineThrust {
+  0% {
+    opacity: 0;
+    transform: translateX(-8px) scaleX(0.7);
+  }
+  25% {
+    opacity: 0.92;
+  }
+  70% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(14px) scaleX(1.25);
+  }
+}
+
+.speed-line-streak {
+  transform-origin: 0px 0px;
+  animation-name: speedLineThrust;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-iteration-count: infinite;
+}
+

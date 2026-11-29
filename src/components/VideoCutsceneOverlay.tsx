@@ -18,7 +18,9 @@ export const VideoCutsceneOverlay: React.FC<VideoCutsceneOverlayProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const completedRef = useRef(false);
+  const hasStartedPlayingRef = useRef(false);
   const [autoplayMuted, setAutoplayMuted] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(true);
 
   const finish = useCallback(() => {
     if (completedRef.current) return;
@@ -37,13 +39,22 @@ export const VideoCutsceneOverlay: React.FC<VideoCutsceneOverlayProps> = ({
   useEffect(() => {
     if (!src) return;
     completedRef.current = false;
+    hasStartedPlayingRef.current = false;
     setAutoplayMuted(false);
+    setIsBuffering(true);
 
     const vid = videoRef.current;
     if (!vid) return;
 
     vid.currentTime = 0;
     vid.muted = muted;
+
+    // 2-second playback watchdog: if the MP4 hasn't started playing within 2s, auto-skip cleanly
+    const watchdogTimer = window.setTimeout(() => {
+      if (!hasStartedPlayingRef.current && !completedRef.current) {
+        finish();
+      }
+    }, 2000);
 
     const tryPlay = async () => {
       try {
@@ -75,6 +86,7 @@ export const VideoCutsceneOverlay: React.FC<VideoCutsceneOverlayProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      window.clearTimeout(watchdogTimer);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [src, muted, finish]);
@@ -89,6 +101,11 @@ export const VideoCutsceneOverlay: React.FC<VideoCutsceneOverlayProps> = ({
     }
   };
 
+  const markPlaying = () => {
+    hasStartedPlayingRef.current = true;
+    setIsBuffering(false);
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 w-screen h-dvh overflow-hidden flex items-center justify-center bg-[#080504]"
@@ -101,10 +118,29 @@ export const VideoCutsceneOverlay: React.FC<VideoCutsceneOverlayProps> = ({
         playsInline
         preload="auto"
         muted={muted || autoplayMuted}
+        onPlaying={markPlaying}
+        onCanPlayThrough={() => setIsBuffering(false)}
+        onTimeUpdate={() => {
+          const vid = videoRef.current;
+          if (vid && vid.currentTime > 0) {
+            markPlaying();
+          }
+        }}
         onEnded={finish}
         onError={finish}
         className="w-full h-full max-w-full max-h-full object-contain select-none"
       />
+
+      {isBuffering && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center">
+          <div className="flex items-center gap-2.5 rounded-xl bg-[#18100b]/92 border border-amber-400/45 px-4 py-2.5 shadow-2xl">
+            <span className="inline-block w-4 h-4 rounded-full border-2 border-amber-300 border-t-transparent animate-spin" />
+            <span className="font-display font-bold text-xs sm:text-sm text-amber-100">
+              Loading scene...
+            </span>
+          </div>
+        </div>
+      )}
 
       {autoplayMuted && !muted && (
         <button

@@ -54,6 +54,24 @@ export type ShopTab = 'gear' | 'skins' | 'runners';
 
 export type RoadZoneKind = 'normal' | 'pothole_lane' | 'tight_gali' | 'railway_turn';
 
+export type RoadblockKind =
+  | 'train_crossing'
+  | 'road_accident'
+  | 'elephant'
+  | 'rhino'
+  | 'cows';
+
+export type TurnAvailability = 'left' | 'right' | 'both';
+
+export type StartPerkId = 'rupee_surge' | 'spill_shield';
+
+export type EndingSfxKind =
+  | 'perfect_fanfare'
+  | 'boss_and_me_chime'
+  | 'damaged_barely_made_it'
+  | 'udhaar_late_scold'
+  | 'caught_wipeout';
+
 /**
  * 11 Authentic Indian Computer-Market Street Obstacles:
  * - Jumpable Low: cat6_cables, printer_boxes, smoking_ups, stray_dog
@@ -109,8 +127,8 @@ export const DIFFICULTY_LIST: readonly DifficultyConfig[] = [
     label: 'Easy',
     sceneryName: 'Morning Bazaar',
     subtitle: 'Crisp morning sky, lighter traffic & wider obstacle spacing',
-    legDistance: 1000,
-    parTimeSec: 114,
+    legDistance: 1600,
+    parTimeSec: 180,
     baseSpeed: 18.2,
     trafficSpeed: 6.0,
     obstacleGapSegments: 2,
@@ -133,8 +151,8 @@ export const DIFFICULTY_LIST: readonly DifficultyConfig[] = [
     label: 'Medium',
     sceneryName: 'Afternoon Rush',
     subtitle: 'Warm sunlit afternoon, jump-slide combos & brisk oncoming autos',
-    legDistance: 1200,
-    parTimeSec: 118,
+    legDistance: 1920,
+    parTimeSec: 188,
     baseSpeed: 21.8,
     trafficSpeed: 8.6,
     obstacleGapSegments: 1,
@@ -157,8 +175,8 @@ export const DIFFICULTY_LIST: readonly DifficultyConfig[] = [
     label: 'Hard',
     sceneryName: 'Golden-Hour Chaos',
     subtitle: 'Deep golden-hour rush, tight combos, fast cars & high-risk ₹10 lines',
-    legDistance: 1400,
-    parTimeSec: 124,
+    legDistance: 2240,
+    parTimeSec: 198,
     baseSpeed: 25.4,
     trafficSpeed: 11.4,
     obstacleGapSegments: 1,
@@ -327,6 +345,10 @@ export interface SaveData {
   muted: boolean;
   hapticsEnabled: boolean;
   hasSeenControlsHint?: boolean;
+  /** Persistent Sharma Chai Tapri Udhaar strikes (0, 1, or 2 max) */
+  udhaarCount: number;
+  /** Persistent unpaid Udhaar rupees owed at Sharma Chai Tapri (₹10 per strike) */
+  udhaarOwedRupees: number;
 }
 
 export interface RunStats {
@@ -384,11 +406,16 @@ export interface RunStats {
   abilityActiveTimer: number;
   abilityActiveMax: number;
   secondWindAvailable: boolean;
+  spillShieldAvailable: boolean;
+  rupeeSurgeTimer: number;
+  turboHeadstartRemaining: number;
   secondWindWindowTimer: number;
   secondWindWindowMax: number;
   secondWindCost: number;
   activeZoneKind: RoadZoneKind;
   turnPromptDir: -1 | 1 | null;
+  turnAvailability: TurnAvailability | null;
+  turnRoadblockKind: RoadblockKind | null;
   turnPromptUrgent: boolean;
   isNewBest: boolean;
   bossVerdict: BossVerdict | null;
@@ -397,6 +424,8 @@ export interface RunStats {
   bossQuote: string | null;
   stageBonusCoins: number;
   paidWithUdhaar: boolean;
+  udhaarPenaltySec: number;
+  walkedBackEmptyHanded: boolean;
   bannerText: string | null;
   bannerSubtext: string | null;
   calloutText: string | null;
@@ -405,6 +434,8 @@ export interface RunStats {
   activePowerUpKind: PowerUpKind | null;
   lastPowerUpLabel: string | null;
   lastPowerUpAccent: string | null;
+  speedBlurIntensity: number;
+  speedBlurKind: 'none' | 'tea_rush' | 'kadak' | 'turbo';
 }
 
 export const CHARACTERS: CharacterProfile[] = [
@@ -563,12 +594,12 @@ export const GEARS: GearDefinition[] = [
   },
   {
     id: 'bamboo_ward',
-    name: 'Chai Tray Shield',
-    shortDesc: 'Single-hit crash shield (shatters on 1 impact + 1.2s i-frames)',
+    name: 'Chai-Board Extender',
+    shortDesc: 'Extends in-run Chai-Board hoverboard pickup duration (no free start shield)',
     maxLevel: 5,
     baseCost: 120,
     costStep: 130,
-    statLabel: (lv) => (lv >= 4 ? '2 Single-Hit Shields' : lv >= 2 ? '1 Single-Hit Shield' : '0 Start Shields'),
+    statLabel: (lv) => `+${((lv - 1) * 1.2).toFixed(1)}s Chai-Board`,
   },
 ];
 
@@ -624,9 +655,9 @@ export const STREET_PHASES: StreetPhase[] = [
     phase: 1,
     name: 'Morning Bazaar',
     subtitle: 'Crisp morning chai rush outside PC Solution',
-    legDistance: 1000,
+    legDistance: 1600,
     chaiPrice: 10,
-    parTimeSec: 114,
+    parTimeSec: 180,
     baseSpeed: 18.2,
     trafficSpeed: 6.0,
     skyTop: 0x2b8be0,
@@ -642,9 +673,9 @@ export const STREET_PHASES: StreetPhase[] = [
     phase: 2,
     name: 'Afternoon Rush',
     subtitle: 'Warm sunlit afternoon autos, scooters & jump-slide combos',
-    legDistance: 1200,
+    legDistance: 1920,
     chaiPrice: 10,
-    parTimeSec: 118,
+    parTimeSec: 188,
     baseSpeed: 21.8,
     trafficSpeed: 8.6,
     skyTop: 0x3b7ec2,
@@ -660,9 +691,9 @@ export const STREET_PHASES: StreetPhase[] = [
     phase: 3,
     name: 'Golden-Hour Chaos',
     subtitle: 'Deep golden-hour traffic chaos, fast cars & high-risk ₹10 lines',
-    legDistance: 1400,
+    legDistance: 2240,
     chaiPrice: 10,
-    parTimeSec: 124,
+    parTimeSec: 198,
     baseSpeed: 25.4,
     trafficSpeed: 11.4,
     skyTop: 0x4b3b6e,

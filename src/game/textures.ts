@@ -727,10 +727,10 @@ export function createCoinEmblemTexture(anisotropy: number): THREE.CanvasTexture
   return createRupeeCoinTexture(anisotropy, 5);
 }
 
-/** High-contrast reflective Indian Railway Crossing diversion arrow sign (← TURN LEFT / TURN RIGHT →) */
+/** High-contrast reflective Assam diversion sign (← TURN LEFT / TURN RIGHT → / ← TURN L or R →) */
 export function createTurnSignTexture(
   anisotropy: number,
-  dir: -1 | 1
+  dir: -1 | 1 | 'left' | 'right' | 'both'
 ): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(512, 224);
 
@@ -742,19 +742,25 @@ export function createTurnSignTexture(
   ctx.lineWidth = 14;
   ctx.strokeRect(10, 10, 492, 204);
 
-  // Subtle top railway warning header bar
+  // Top warning header bar
   ctx.fillStyle = '#dc2626';
   ctx.fillRect(22, 22, 468, 44);
   ctx.fillStyle = '#fef08a';
   ctx.font = '900 26px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('RAILWAY CROSSING CLOSED', 256, 45);
+  ctx.fillText('ROAD BLOCKED AHEAD · TURN!', 256, 45);
 
   // Huge bold glowing directional arrow + label
   ctx.fillStyle = '#fde047';
-  ctx.font = '900 66px sans-serif';
-  ctx.fillText(dir === -1 ? '← TURN LEFT' : 'TURN RIGHT →', 256, 138);
+  const isLeft = dir === -1 || dir === 'left';
+  const isBoth = dir === 'both';
+  ctx.font = isBoth ? '900 54px sans-serif' : '900 66px sans-serif';
+  ctx.fillText(
+    isBoth ? '← LEFT OR RIGHT →' : isLeft ? '← TURN LEFT' : 'TURN RIGHT →',
+    256,
+    138
+  );
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

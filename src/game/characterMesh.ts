@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BOSS_PROFILE, ChaiTier, CharacterProfile, SkinDefinition } from './types';
 import { createChaserBadgeTexture } from './textures';
+import { clampChaserXToValidLanes, LANE_X } from './progression';
 
 export type RunnerAnimMode =
   | 'idle'
@@ -1518,14 +1519,24 @@ export function knockOutChaser(member: NeedyCustomerMember, pushDirX = 1): void 
 export function spawnSidewalkRelayChaser(
   member: NeedyCustomerMember,
   baseZ = 4.2,
-  side?: -1 | 1
+  side?: -1 | 1,
+  allowedLanes?: number[]
 ): void {
   const s: -1 | 1 = side ?? (Math.random() < 0.5 ? -1 : 1);
+  const narrowZone = Boolean(allowedLanes && allowedLanes.length > 0 && allowedLanes.length < 3);
   member.status = 'sidewalk_enter';
   member.sidewalkSide = s;
-  member.worldX = s * 4.75;
-  member.worldY = 0.24;
-  member.worldZ = Math.max(1.85, baseZ + 0.35 + Math.random() * 1.9);
+  if (narrowZone && allowedLanes) {
+    // Inside a Tight Gali tunnel or pothole closure, sprint in cleanly from behind along an open lane!
+    const pickLane = allowedLanes[Math.floor(Math.random() * allowedLanes.length)];
+    member.worldX = clampChaserXToValidLanes(LANE_X[pickLane], allowedLanes);
+    member.worldY = 0;
+    member.worldZ = Math.max(6.4, baseZ + 2.6 + Math.random() * 1.4);
+  } else {
+    member.worldX = s * 3.15;
+    member.worldY = 0.08;
+    member.worldZ = Math.max(2.2, baseZ + 0.55 + Math.random() * 1.8);
+  }
   member.vx = 0;
   member.vy = 0;
   member.vz = 0;
@@ -1545,9 +1556,10 @@ export function animateNeedyCustomerPack(
     targetX: number;
     baseZ: number;
     runSpeed?: number;
+    allowedLanes?: number[];
   }
 ): void {
-  const { mode, t, dt = 0.016, targetX, baseZ } = opts;
+  const { mode, t, dt = 0.016, targetX, baseZ, allowedLanes } = opts;
   if (mode === 'hidden') {
     pack.root.visible = false;
     return;
@@ -1596,7 +1608,9 @@ export function animateNeedyCustomerPack(
       m.badgeSprite.visible = false;
       m.dustPuff.visible = false;
       m.bodyPivot.rotation.set(0, 0, 0);
-      m.worldX = targetX + m.baseOffsetX * 1.05 + Math.sin(t * 2 + idx) * 0.2;
+      const rawX = targetX + m.baseOffsetX * 1.05 + Math.sin(t * 2 + idx) * 0.2;
+      const clampedX = clampChaserXToValidLanes(rawX, allowedLanes);
+      m.worldX = THREE.MathUtils.lerp(m.worldX, clampedX, Math.min(1, dt * 8.0));
       m.worldY = 0;
       m.worldZ = baseZ + m.baseOffsetZ;
       m.root.position.set(m.worldX, 0, m.worldZ);
@@ -1681,15 +1695,16 @@ export function animateNeedyCustomerPack(
 
       m.respawnTimer -= dt;
       if (m.respawnTimer <= 0 || m.worldZ > 15) {
-        spawnSidewalkRelayChaser(m, baseZ);
+        spawnSidewalkRelayChaser(m, baseZ, undefined, allowedLanes);
       }
       return;
     }
 
     if (m.status === 'sidewalk_enter') {
-      const desiredX = THREE.MathUtils.clamp(targetX + m.baseOffsetX, -3.0, 3.0);
+      const desiredX = clampChaserXToValidLanes(targetX + m.baseOffsetX, allowedLanes);
       const desiredZ = Math.max(1.75, baseZ + m.baseOffsetZ);
-      m.worldX = THREE.MathUtils.lerp(m.worldX, desiredX, Math.min(1, dt * 4.4));
+      m.worldX = THREE.MathUtils.lerp(m.worldX, desiredX, Math.min(1, dt * 6.5));
+      m.worldX = clampChaserXToValidLanes(m.worldX, allowedLanes);
       m.worldZ = THREE.MathUtils.lerp(m.worldZ, desiredZ, Math.min(1, dt * 4.8));
       m.worldY = Math.max(0, m.worldY - dt * 1.4);
       m.root.position.set(m.worldX, m.worldY, m.worldZ);
@@ -1710,18 +1725,19 @@ export function animateNeedyCustomerPack(
       m.leftArm.rotation.set(-2.45 + stride * 0.6, 0, 0.42);
       m.rightArm.rotation.set(-2.55 - stride * 0.52, 0, -0.36);
 
-      if (Math.abs(m.worldX - desiredX) < 0.45) {
+      if (Math.abs(m.worldX - desiredX) < 0.45 && Math.abs(m.worldZ - desiredZ) < 1.2) {
         m.status = 'chasing';
         m.worldY = 0;
       }
       return;
     }
 
-    // Active frantic sprint chase behind player with dust puffs!
-    const swayX = Math.sin(t * 4.5 + m.phaseOffset) * 0.22;
-    const goalX = THREE.MathUtils.clamp(targetX + m.baseOffsetX + swayX, -3.1, 3.1);
+    // Active frantic sprint chase behind player — strictly clamped to valid open lanes (zero wall/pothole clipping!)
+    const swayX = Math.sin(t * 4.5 + m.phaseOffset) * 0.2;
+    const goalX = clampChaserXToValidLanes(targetX + m.baseOffsetX + swayX, allowedLanes);
     const goalZ = baseZ + m.baseOffsetZ;
-    m.worldX = THREE.MathUtils.lerp(m.worldX, goalX, Math.min(1, dt * 5.8));
+    m.worldX = THREE.MathUtils.lerp(m.worldX, goalX, Math.min(1, dt * 8.2));
+    m.worldX = clampChaserXToValidLanes(m.worldX, allowedLanes);
     m.worldZ = THREE.MathUtils.lerp(m.worldZ, goalZ, Math.min(1, dt * 6.5));
     m.worldY = 0;
 

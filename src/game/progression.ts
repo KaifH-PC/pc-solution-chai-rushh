@@ -9,20 +9,25 @@ import {
   DIFFICULTY_LIST,
   DifficultyConfig,
   DifficultyId,
+  EndingSfxKind,
+  GamePhase,
   GEARS,
   GearId,
   ObstacleKind,
   PlayerMood,
   PowerUpKind,
+  RoadblockKind,
   RoadZoneKind,
   RunLeg,
   SaveData,
   SKINS,
   SkinId,
+  StartPerkId,
   STREET_PHASES,
   StreetPhase,
   TEA_TASTE_TIERS,
   TeaTasteTier,
+  TurnAvailability,
   WEATHER_LIST,
   WeatherConfig,
   WeatherId,
@@ -38,8 +43,34 @@ export const MIN_LANE_CLEARANCE = 19;
 export const VEHICLE_FORWARD_CLEARANCE = 38;
 export const MAX_TEA_HITS = 3;
 export const UDHAAR_PENALTY_SEC = 12;
-export const SECOND_WIND_COST = 25;
+export const UDHAAR_SECOND_PENALTY_SEC = 18;
+export const UDHAAR_RUPEE_INCREMENT = 10;
+export const MAX_UDHAAR_STRIKES = 2;
+export const UDHAAR_TECH_COINS_PER_10_RUPEES = 50;
+export const SECOND_WIND_COST = 800;
 export const SECOND_WIND_WINDOW_SEC = 4.0;
+export const RUPEE_SURGE_DURATION_SEC = 15.0;
+export const POWERUP_BUFFER_METERS = 80;
+
+export const START_PERK_COSTS: Record<StartPerkId, number> = {
+  rupee_surge: 600,
+  spill_shield: 800,
+};
+
+/** Returns the leg-specific quick-time start perk: 2x Rupee Surge on Leg 1, Spill-Proof Shield on Leg 2 */
+export function getLegStartPerk(leg: RunLeg): StartPerkId {
+  return leg === 'to_pc_solution' ? 'spill_shield' : 'rupee_surge';
+}
+
+export const ASSAM_ROADBLOCKS: readonly RoadblockKind[] = [
+  'train_crossing',
+  'road_accident',
+  'elephant',
+  'rhino',
+  'cows',
+];
+
+export const TURN_AVAILABILITIES: readonly TurnAvailability[] = ['left', 'right', 'both'];
 
 export const CHAI_TIER_PRICES = {
   boss_only: 10,
@@ -139,6 +170,8 @@ export function createDefaultSaveData(): SaveData {
     muted: false,
     hapticsEnabled: true,
     hasSeenControlsHint: false,
+    udhaarCount: 0,
+    udhaarOwedRupees: 0,
   };
 }
 
@@ -238,6 +271,14 @@ export function loadSaveData(): SaveData {
       hapticsEnabled:
         typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : true,
       hasSeenControlsHint: Boolean(parsed.hasSeenControlsHint),
+      udhaarCount:
+        typeof parsed.udhaarCount === 'number' && Number.isFinite(parsed.udhaarCount)
+          ? Math.max(0, Math.min(MAX_UDHAAR_STRIKES, Math.floor(parsed.udhaarCount)))
+          : 0,
+      udhaarOwedRupees:
+        typeof parsed.udhaarOwedRupees === 'number' && Number.isFinite(parsed.udhaarOwedRupees)
+          ? Math.max(0, Math.floor(parsed.udhaarOwedRupees))
+          : 0,
     };
   } catch {
     return fallback;
@@ -285,19 +326,101 @@ export function getShopRecommendations(save: SaveData): ShopRecommendations {
   };
 }
 
-export function purchaseSecondWindStartBoost(
-  save: SaveData
-): { next: SaveData; purchased: boolean } {
-  if (save.coins < SECOND_WIND_COST) {
-    return { next: save, purchased: false };
+export interface StartPerkPurchaseResult {
+  next: SaveData;
+  purchased: boolean;
+  cost: number;
+  rupeeSurgeDurationSec: number;
+  grantsSpillShield: boolean;
+}
+
+export function purchaseStartPerk(
+  save: SaveData,
+  perkId: StartPerkId
+): StartPerkPurchaseResult {
+  const cost = START_PERK_COSTS[perkId];
+  const rupeeSurgeDurationSec = perkId === 'rupee_surge' ? RUPEE_SURGE_DURATION_SEC : 0;
+  const grantsSpillShield = perkId === 'spill_shield';
+  if (save.coins < cost) {
+    return {
+      next: save,
+      purchased: false,
+      cost,
+      rupeeSurgeDurationSec: 0,
+      grantsSpillShield: false,
+    };
   }
   return {
     next: {
       ...save,
-      coins: save.coins - SECOND_WIND_COST,
+      coins: save.coins - cost,
     },
     purchased: true,
+    cost,
+    rupeeSurgeDurationSec,
+    grantsSpillShield,
   };
+}
+
+export function purchaseSecondWindStartBoost(
+  save: SaveData
+): { next: SaveData; purchased: boolean } {
+  const res = purchaseStartPerk(save, 'spill_shield');
+  return { next: res.next, purchased: res.purchased };
+}
+
+/**
+ * Enforces the strict 80m No-Power-Up Buffer Zone at the start and end of every leg.
+ */
+export function isPowerUpSpawnAllowed(
+  spawnedDistMeters: number,
+  legTargetDistanceMeters: number
+): boolean {
+  return (
+    spawnedDistMeters >= POWERUP_BUFFER_METERS &&
+    spawnedDistMeters <= legTargetDistanceMeters - POWERUP_BUFFER_METERS
+  );
+}
+
+/**
+ * Strictly clamps chasing customer X coordinates to valid open lanes so chasers
+ * never clip into roadside buildings, Tight Gali tunnel walls, or caved-in pothole lanes.
+ */
+export function clampChaserXToValidLanes(
+  desiredX: number,
+  allowedLanes?: number[]
+): number {
+  const halfMargin = 0.55;
+  if (!allowedLanes || allowedLanes.length === 0 || allowedLanes.length >= 3) {
+    const minAll = LANE_X[0] - 0.35;
+    const maxAll = LANE_X[2] + 0.35;
+    return Math.max(minAll, Math.min(maxAll, desiredX));
+  }
+
+  const sorted = [...allowedLanes].sort((a, b) => a - b);
+  const isContiguous =
+    sorted.length === 1 ||
+    (sorted.length === 2 && sorted[1] - sorted[0] === 1);
+
+  if (isContiguous) {
+    const minX = LANE_X[sorted[0]] - halfMargin;
+    const maxX = LANE_X[sorted[sorted.length - 1]] + halfMargin;
+    return Math.max(minX, Math.min(maxX, desiredX));
+  }
+
+  // Non-contiguous (e.g. [0, 2] when center lane 1 is a caved-in pothole): snap to nearest open lane
+  let nearestLane = sorted[0];
+  let bestDist = Math.abs(desiredX - LANE_X[nearestLane]);
+  for (const lane of sorted) {
+    const d = Math.abs(desiredX - LANE_X[lane]);
+    if (d < bestDist) {
+      bestDist = d;
+      nearestLane = lane;
+    }
+  }
+  const laneMin = LANE_X[nearestLane] - halfMargin;
+  const laneMax = LANE_X[nearestLane] + halfMargin;
+  return Math.max(laneMin, Math.min(laneMax, desiredX));
 }
 
 export interface GearStats {
@@ -310,8 +433,10 @@ export interface GearStats {
   /** Extra duration (seconds) added to active Coin Magnet power-up/ability */
   activeMagnetDurationBonus: number;
   coinPointValue: number;
-  /** Single-hit shields granted at run start (Level 1 = 0, Lv 2-3 = 1, Lv 4-5 = 2) */
+  /** Players ALWAYS start every run with 0 free starting shields */
   startingShields: number;
+  /** Extra duration (seconds) added to in-run Chai-Board hoverboard pickups */
+  chaiBoardDurationBonus: number;
 }
 
 export function computeGearStats(gearLevels: Record<GearId, number>): GearStats {
@@ -328,7 +453,8 @@ export function computeGearStats(gearLevels: Record<GearId, number>): GearStats 
     activeMagnetRadius: 8.5 + (magnet - 1) * 1.15,
     activeMagnetDurationBonus: (magnet - 1) * 1.2,
     coinPointValue: 15 + (magnet - 1) * 5,
-    startingShields: ward >= 4 ? 2 : ward >= 2 ? 1 : 0,
+    startingShields: 0,
+    chaiBoardDurationBonus: (ward - 1) * 1.2,
   };
 }
 
@@ -540,11 +666,59 @@ export function computeRunnerSpeed(params: {
   return { speed, multiplier };
 }
 
+export function getUdhaarTechCoinCost(udhaarOwedRupees: number): number {
+  if (udhaarOwedRupees <= 0) return 0;
+  return Math.ceil(udhaarOwedRupees / UDHAAR_RUPEE_INCREMENT) * UDHAAR_TECH_COINS_PER_10_RUPEES;
+}
+
+export function settleUdhaarWithRupees(
+  save: SaveData,
+  leg1Rupees: number
+): { next: SaveData; remainingRupees: number; settled: boolean } {
+  const owed = Math.max(0, save.udhaarOwedRupees);
+  if (owed <= 0 || leg1Rupees < owed) {
+    return { next: save, remainingRupees: leg1Rupees, settled: false };
+  }
+  return {
+    next: {
+      ...save,
+      udhaarCount: 0,
+      udhaarOwedRupees: 0,
+    },
+    remainingRupees: leg1Rupees - owed,
+    settled: true,
+  };
+}
+
+export function settleUdhaarWithTechCoins(
+  save: SaveData
+): { next: SaveData; cost: number; settled: boolean } {
+  const owed = Math.max(0, save.udhaarOwedRupees);
+  const cost = getUdhaarTechCoinCost(owed);
+  if (owed <= 0 || save.coins < cost) {
+    return { next: save, cost, settled: false };
+  }
+  return {
+    next: {
+      ...save,
+      coins: save.coins - cost,
+      udhaarCount: 0,
+      udhaarOwedRupees: 0,
+    },
+    cost,
+    settled: true,
+  };
+}
+
 export interface TeaTierPurchaseResult {
   paid: boolean;
   tier: ChaiTier;
   cost: number;
   usedUdhaar: boolean;
+  udhaarRefused: boolean;
+  udhaarStrikeNumber: number; // 1 or 2 when usedUdhaar is true
+  nextUdhaarCount: number;
+  nextUdhaarOwedRupees: number;
   remainingRunCoins: number;
   timePenaltySec: number;
   pacifiesCustomers: boolean;
@@ -552,28 +726,76 @@ export interface TeaTierPurchaseResult {
 }
 
 /**
- * Resolves the 3-Tier Rupee Purchase System + Udhaar Credit (+12s) at Sharma Chai Tapri:
+ * Resolves the 3-Tier Rupee Purchase System + Strict 2-Strike Persistent Udhaar Credit at Sharma Chai Tapri:
+ * - Unpaid Udhaar tab (`udhaarOwedRupees > 0`) must be settled before cash chai purchases.
  * - boss_only (₹10): 1 Cup for Boss.
  * - boss_and_me (₹20): 2 Cups (Boss + Me) + morale speed boost on Leg 2.
  * - vip_tray (₹50): 5-Cup Full Tray for Boss + Me + All Customers (pacifies chasers!).
- * - udhaar (₹0): Red khata tab + +12s timer penalty when player arrives with < ₹10.
+ * - udhaar (₹0):
+ *   - 1st strike (udhaarCount === 0): +12s penalty, sets udhaarCount = 1, udhaarOwedRupees += 10.
+ *   - 2nd strike (udhaarCount === 1): +18s shameless plea penalty, sets udhaarCount = 2, udhaarOwedRupees += 10.
+ *   - 3rd attempt (udhaarCount >= 2): HARD REFUSAL (paid = false, udhaarRefused = true).
  */
 export function resolveTeaTierPurchase(params: {
   tier: ChaiTier;
   basePrice?: number;
   runCoins: number;
+  udhaarCount?: number;
+  udhaarOwedRupees?: number;
 }): TeaTierPurchaseResult {
   const { tier, runCoins } = params;
+  const currentUdhaarCount = Math.max(0, Math.floor(params.udhaarCount ?? 0));
+  const currentOwed = Math.max(0, Math.floor(params.udhaarOwedRupees ?? 0));
   const prices = getChaiTierPrices();
 
   if (tier === 'udhaar') {
+    if (currentUdhaarCount >= MAX_UDHAAR_STRIKES) {
+      return {
+        paid: false,
+        tier: 'udhaar',
+        cost: 0,
+        usedUdhaar: false,
+        udhaarRefused: true,
+        udhaarStrikeNumber: currentUdhaarCount,
+        nextUdhaarCount: currentUdhaarCount,
+        nextUdhaarOwedRupees: currentOwed,
+        remainingRunCoins: runCoins,
+        timePenaltySec: 0,
+        pacifiesCustomers: false,
+        grantsMoraleBoost: false,
+      };
+    }
+    const nextCount = currentUdhaarCount + 1;
+    const penalty = nextCount === 1 ? UDHAAR_PENALTY_SEC : UDHAAR_SECOND_PENALTY_SEC;
     return {
       paid: true,
       tier: 'udhaar',
       cost: 0,
       usedUdhaar: true,
+      udhaarRefused: false,
+      udhaarStrikeNumber: nextCount,
+      nextUdhaarCount: nextCount,
+      nextUdhaarOwedRupees: currentOwed + UDHAAR_RUPEE_INCREMENT,
       remainingRunCoins: runCoins,
-      timePenaltySec: UDHAAR_PENALTY_SEC,
+      timePenaltySec: penalty,
+      pacifiesCustomers: false,
+      grantsMoraleBoost: false,
+    };
+  }
+
+  // Must clear unpaid Udhaar tab first before buying new tea with cash
+  if (currentOwed > 0) {
+    return {
+      paid: false,
+      tier,
+      cost: prices[tier],
+      usedUdhaar: false,
+      udhaarRefused: false,
+      udhaarStrikeNumber: currentUdhaarCount,
+      nextUdhaarCount: currentUdhaarCount,
+      nextUdhaarOwedRupees: currentOwed,
+      remainingRunCoins: runCoins,
+      timePenaltySec: 0,
       pacifiesCustomers: false,
       grantsMoraleBoost: false,
     };
@@ -586,6 +808,10 @@ export function resolveTeaTierPurchase(params: {
       tier,
       cost,
       usedUdhaar: false,
+      udhaarRefused: false,
+      udhaarStrikeNumber: currentUdhaarCount,
+      nextUdhaarCount: currentUdhaarCount,
+      nextUdhaarOwedRupees: currentOwed,
       remainingRunCoins: runCoins,
       timePenaltySec: 0,
       pacifiesCustomers: false,
@@ -598,11 +824,41 @@ export function resolveTeaTierPurchase(params: {
     tier,
     cost,
     usedUdhaar: false,
+    udhaarRefused: false,
+    udhaarStrikeNumber: 0,
+    nextUdhaarCount: 0,
+    nextUdhaarOwedRupees: 0,
     remainingRunCoins: runCoins - cost,
     timePenaltySec: 0,
     pacifiesCustomers: tier === 'vip_tray',
     grantsMoraleBoost: tier === 'boss_and_me' || tier === 'vip_tray',
   };
+}
+
+/**
+ * Classifies which synthesized Web Audio ending card SFX to play when the Boss Verdict / Ending Card appears.
+ */
+export function resolveEndingSfxKind(
+  phase: GamePhase,
+  verdict: BossVerdict | null
+): EndingSfxKind {
+  if (phase === 'caught' || verdict === 'angry_work') {
+    return 'caught_wipeout';
+  }
+  switch (verdict) {
+    case 'vip_party':
+      return 'perfect_fanfare';
+    case 'double_win':
+      return 'boss_and_me_chime';
+    case 'half_empty':
+    case 'empty_cup':
+    case 'boss_only_sad':
+      return 'damaged_barely_made_it';
+    case 'scolded':
+      return 'udhaar_late_scold';
+    default:
+      return 'boss_and_me_chime';
+  }
 }
 
 export interface BossEvaluationResult {
@@ -789,12 +1045,14 @@ export interface StreetHitResolution {
   remainingShields: number;
   remainingTeaHits: number;
   remainingSecondWind: boolean;
+  remainingSpillShield: boolean;
   customerProximityDelta: number;
 }
 
 /**
  * Rebalanced hit resolution:
  * - Single-hit shields: each shield absorbs strictly 1 hit, shatters, and is immediately consumed.
+ * - Spill-Proof Kadak Shield (Leg 2): absorbs a spill hit cleanly without losing a tea cup and blasts chasers back.
  * - Unshielded heavy vehicle or solid lane barrier crash on Leg 1 causes immediate wipeout/capture
  *   (unless Second Wind passive is available).
  * - On Leg 2, heavy vehicle/barrier impacts spill 2 tea hits (light trip hazards spill 1).
@@ -806,15 +1064,19 @@ export function resolveStreetHit(state: {
   teaHitsRemaining: number;
   stumbleWarning: boolean;
   secondWindAvailable: boolean;
+  spillShieldAvailable?: boolean;
   customersPacified?: boolean;
   obstacleKind?: ObstacleKind;
 }): StreetHitResolution {
+  const spillShield = Boolean(state.spillShieldAvailable);
+
   if (state.isInvincible) {
     return {
       outcome: 'smashed',
       remainingShields: state.shields,
       remainingTeaHits: state.teaHitsRemaining,
       remainingSecondWind: state.secondWindAvailable,
+      remainingSpillShield: spillShield,
       customerProximityDelta: -0.15,
     };
   }
@@ -826,6 +1088,7 @@ export function resolveStreetHit(state: {
       remainingShields: state.shields - 1,
       remainingTeaHits: state.teaHitsRemaining,
       remainingSecondWind: state.secondWindAvailable,
+      remainingSpillShield: spillShield,
       customerProximityDelta: 0.08,
     };
   }
@@ -833,6 +1096,18 @@ export function resolveStreetHit(state: {
   const heavyImpact = state.obstacleKind ? isHeavyImpactObstacle(state.obstacleKind) : false;
 
   if (state.leg === 'to_pc_solution') {
+    // Spill-Proof Kadak Shield protects the hot tea tray from spilling on a Leg 2 impact!
+    if (spillShield) {
+      return {
+        outcome: 'second_wind',
+        remainingShields: 0,
+        remainingTeaHits: state.teaHitsRemaining,
+        remainingSecondWind: state.secondWindAvailable,
+        remainingSpillShield: false,
+        customerProximityDelta: -0.75,
+      };
+    }
+
     const spillLoss = heavyImpact ? 2 : 1;
     const nextTeaHits = Math.max(0, state.teaHitsRemaining - spillLoss);
     if (nextTeaHits === 0) {
@@ -841,6 +1116,7 @@ export function resolveStreetHit(state: {
         remainingShields: 0,
         remainingTeaHits: 0,
         remainingSecondWind: state.secondWindAvailable,
+        remainingSpillShield: false,
         customerProximityDelta: 0,
       };
     }
@@ -851,6 +1127,7 @@ export function resolveStreetHit(state: {
           remainingShields: 0,
           remainingTeaHits: nextTeaHits,
           remainingSecondWind: false,
+          remainingSpillShield: false,
           customerProximityDelta: -0.7,
         };
       }
@@ -859,6 +1136,7 @@ export function resolveStreetHit(state: {
         remainingShields: 0,
         remainingTeaHits: nextTeaHits,
         remainingSecondWind: false,
+        remainingSpillShield: false,
         customerProximityDelta: 1,
       };
     }
@@ -867,6 +1145,7 @@ export function resolveStreetHit(state: {
       remainingShields: 0,
       remainingTeaHits: nextTeaHits,
       remainingSecondWind: state.secondWindAvailable,
+      remainingSpillShield: false,
       customerProximityDelta: state.customersPacified ? 0.05 : heavyImpact ? 0.65 : 0.45,
     };
   }
@@ -879,6 +1158,7 @@ export function resolveStreetHit(state: {
         remainingShields: 0,
         remainingTeaHits: state.teaHitsRemaining,
         remainingSecondWind: false,
+        remainingSpillShield: spillShield,
         customerProximityDelta: -0.75,
       };
     }
@@ -887,6 +1167,7 @@ export function resolveStreetHit(state: {
       remainingShields: 0,
       remainingTeaHits: state.teaHitsRemaining,
       remainingSecondWind: false,
+      remainingSpillShield: spillShield,
       customerProximityDelta: 1,
     };
   }
@@ -898,6 +1179,7 @@ export function resolveStreetHit(state: {
       remainingShields: 0,
       remainingTeaHits: state.teaHitsRemaining,
       remainingSecondWind: state.secondWindAvailable,
+      remainingSpillShield: spillShield,
       customerProximityDelta: 0.55,
     };
   }
@@ -908,6 +1190,7 @@ export function resolveStreetHit(state: {
       remainingShields: 0,
       remainingTeaHits: state.teaHitsRemaining,
       remainingSecondWind: false,
+      remainingSpillShield: spillShield,
       customerProximityDelta: -0.75,
     };
   }
@@ -917,6 +1200,7 @@ export function resolveStreetHit(state: {
     remainingShields: 0,
     remainingTeaHits: state.teaHitsRemaining,
     remainingSecondWind: false,
+    remainingSpillShield: spillShield,
     customerProximityDelta: 1,
   };
 }
@@ -966,19 +1250,25 @@ export interface SegmentZoneMeta {
   galiAllowedLanes?: number[];
   /** 0 = entry half, 1 = continuation half */
   galiPart?: 0 | 1;
-  /** Required 90-degree side-street turn (-1 = Left, +1 = Right) at a Railway Crossing */
+  /** Legacy turn direction (-1 = Left, +1 = Right; undefined when 'both') */
   turnDirection?: -1 | 1;
+  /** Turn availability at Assam roadblock intersection: Left only, Right only, or Both (T-junction) */
+  turnAvailability?: TurnAvailability;
+  /** Which of the 5 Assam street roadblocks blocks the straight road ahead */
+  roadblockKind?: RoadblockKind;
 }
 
 /**
- * Deterministic Indian Street Special Zone scheduler:
+ * Indian Street Special Zone scheduler:
  * - Pothole Lane-Closures: 2 consecutive segments (36m, within 25-40m) taking 1 lane out of play.
- * - Tight Galis: 2 consecutive segments (36m) narrowing road from 3 lanes down to 1-2 tight lanes.
- * - Indian Railway Crossings: 90-degree Left/Right side-street turns before a lowering boom barrier & express train.
+ * - Tight Galis: 2 consecutive segments (36m) Subway Surfers-style enclosed alley/tunnel squeeze.
+ * - Assam Roadblock 90-Degree Turns: 5 randomized Assam roadblocks (Train Crossing, Road Accident,
+ *   Wandering Elephant, Kaziranga Rhino, Stubborn Cows) with Left Only, Right Only, or Both (T-junction).
  */
 export function resolveSegmentZone(
   segmentIndex: number,
-  nearLandmark: boolean
+  nearLandmark: boolean,
+  rng?: () => number
 ): SegmentZoneMeta {
   if (segmentIndex < 4 || nearLandmark) {
     return { kind: 'normal' };
@@ -1009,11 +1299,22 @@ export function resolveSegmentZone(
   }
 
   if (cyclePos === 11) {
-    // Indian Railway Crossing blocking straight path with a 90-degree Left or Right turn!
-    const turnDirection: -1 | 1 = cycleNum % 2 === 0 ? -1 : 1;
+    // 5 randomized Assam street roadblocks + Left Only / Right Only / Both (T-junction) turns!
+    const roadblockIdx = rng
+      ? Math.floor(rng() * ASSAM_ROADBLOCKS.length) % ASSAM_ROADBLOCKS.length
+      : cycleNum % ASSAM_ROADBLOCKS.length;
+    const availIdx = rng
+      ? Math.floor(rng() * TURN_AVAILABILITIES.length) % TURN_AVAILABILITIES.length
+      : cycleNum % TURN_AVAILABILITIES.length;
+    const roadblockKind = ASSAM_ROADBLOCKS[roadblockIdx];
+    const turnAvailability = TURN_AVAILABILITIES[availIdx];
+    const turnDirection: -1 | 1 | undefined =
+      turnAvailability === 'left' ? -1 : turnAvailability === 'right' ? 1 : undefined;
     return {
       kind: 'railway_turn',
       turnDirection,
+      turnAvailability,
+      roadblockKind,
     };
   }
 
@@ -1061,15 +1362,33 @@ export function checkTightGaliCollision(
 }
 
 /**
- * Resolves a player's swipe/arrow direction input inside an approaching Railway Crossing 90-degree turn zone.
+ * Resolves a player's swipe/arrow direction input inside an approaching Assam roadblock 90-degree turn zone.
+ * Supports Left Only ('left' | -1), Right Only ('right' | 1), and T-Junction ('both').
  */
 export function checkRailwayTurnInput(
   inTurnZone: boolean,
-  requiredDir: -1 | 1 | null,
+  availability: TurnAvailability | -1 | 1 | null,
   inputDir: -1 | 1
 ): 'turn_success' | 'wrong_way' | 'not_in_zone' {
-  if (!inTurnZone || requiredDir === null) return 'not_in_zone';
-  return inputDir === requiredDir ? 'turn_success' : 'wrong_way';
+  if (!inTurnZone || availability === null) return 'not_in_zone';
+  if (availability === 'both') return 'turn_success';
+  if (availability === 'left' || availability === -1) {
+    return inputDir === -1 ? 'turn_success' : 'wrong_way';
+  }
+  return inputDir === 1 ? 'turn_success' : 'wrong_way';
+}
+
+/**
+ * Unavoidable solid 3-lane roadblock collision check at the end of every Assam turn zone.
+ * Has NO upper Z cutoff so high speed or frame spikes can NEVER phase through the barrier.
+ */
+export function checkMissedRoadblockTurn(
+  barrierWorldZ: number,
+  turnCompleted: boolean,
+  alreadyCrashed: boolean
+): boolean {
+  if (turnCompleted || alreadyCrashed) return false;
+  return barrierWorldZ >= -0.85;
 }
 
 export interface GenerateSegmentOptions {
@@ -1077,6 +1396,10 @@ export interface GenerateSegmentOptions {
   difficulty?: DifficultyId;
   laneTracker?: LaneClearanceTracker;
   zone?: SegmentZoneMeta;
+  /** Distance (m) along the current leg where this segment starts — enforces 80m power-up buffer */
+  spawnedDistMeters?: number;
+  /** Target distance (m) of the current leg — enforces 80m power-up buffer before landmark */
+  legTargetDistanceMeters?: number;
 }
 
 /**
@@ -1112,9 +1435,14 @@ export function generateSegmentPattern(
   const zone: SegmentZoneMeta = opts?.zone ?? { kind: 'normal' };
   const segBaseZ = -segmentIndex * SEGMENT_LENGTH;
 
-  // Railway crossing intersection: keep road surface clean for the dramatic 90-degree turn!
+  // Assam roadblock intersection: keep road surface clean for the dramatic 90-degree turn!
   if (zone.kind === 'railway_turn') {
-    const guideLane = zone.turnDirection === -1 ? 0 : 2;
+    const guideLane =
+      zone.turnAvailability === 'both'
+        ? 1
+        : zone.turnAvailability === 'left' || zone.turnDirection === -1
+          ? 0
+          : 2;
     if (leg === 'to_teashop') {
       pickups.push({
         lane: guideLane,
@@ -1453,14 +1781,20 @@ export function generateSegmentPattern(
   }
 
   // Periodic glowing 3D collectible lane Power-Ups cycling the 3 active lane power-ups cleanly
+  // Strictly respects the 80m No-Power-Up Buffer Zone at the start and end of every leg!
   const powerUpCycle: readonly PowerUpKind[] = [
     'chai_board',
     'coin_magnet',
     'kadak_boost',
   ];
-  const spawnPowerUp = segmentIndex >= 4 && segmentIndex % 8 === 4;
+  const spawnedDistMeters = opts?.spawnedDistMeters ?? segmentIndex * SEGMENT_LENGTH;
+  const legTargetDistanceMeters = opts?.legTargetDistanceMeters ?? diffCfg.legDistance;
+  const spawnPowerUp =
+    segmentIndex >= 5 &&
+    (segmentIndex - 5) % 8 === 0 &&
+    isPowerUpSpawnAllowed(spawnedDistMeters, legTargetDistanceMeters);
   if (spawnPowerUp) {
-    const kind = powerUpCycle[Math.floor((segmentIndex - 4) / 8) % powerUpCycle.length];
+    const kind = powerUpCycle[Math.floor((segmentIndex - 5) / 8) % powerUpCycle.length];
     pickups.push({
       lane: safeLane,
       zOffset: -16.1,

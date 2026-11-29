@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ASSAM_ROADBLOCKS,
   CHAI_TIER_PRICES,
+  checkMissedRoadblockTurn,
   checkObstacleHit,
   checkPotholeLaneHazard,
   checkRailwayTurnInput,
   checkTightGaliCollision,
+  clampChaserXToValidLanes,
   computeGearStats,
   computeRunnerSpeed,
   createDefaultSaveData,
@@ -15,18 +18,25 @@ import {
   getChaiTierPrices,
   getDifficultyConfig,
   getGearUpgradeCost,
+  getLegStartPerk,
   getNextDifficulty,
   getShopRecommendations,
+  getUdhaarTechCoinCost,
   isMovingVehicle,
+  isPowerUpSpawnAllowed,
   JUMPABLE_OBSTACLES,
   LANE_BLOCKER_OBSTACLES,
   LANE_X,
   MAX_TEA_HITS,
+  MAX_UDHAAR_STRIKES,
   MIN_LANE_CLEARANCE,
+  POWERUP_BUFFER_METERS,
   purchaseGearUpgrade,
   purchaseOrEquipAbility,
   purchaseOrEquipSkin,
   purchaseSecondWindStartBoost,
+  purchaseStartPerk,
+  resolveEndingSfxKind,
   resolveSegmentZone,
   resolveStreetHit,
   resolveTeaTasteTier,
@@ -34,8 +44,13 @@ import {
   rollRandomWeather,
   SECOND_WIND_COST,
   SEGMENT_LENGTH,
+  settleUdhaarWithRupees,
+  settleUdhaarWithTechCoins,
   SLIDEABLE_OBSTACLES,
+  START_PERK_COSTS,
   UDHAAR_PENALTY_SEC,
+  UDHAAR_SECOND_PENALTY_SEC,
+  UDHAAR_TECH_COINS_PER_10_RUPEES,
 } from './progression.ts';
 
 test('gear upgrades deduct Tech Coins and scale agility, active magnet, and single-hit shields', () => {
@@ -57,11 +72,12 @@ test('gear upgrades deduct Tech Coins and scale agility, active magnet, and sing
 
   const wardLv2 = computeGearStats({ ...save.gearLevels, bamboo_ward: 2 });
   const wardLv4 = computeGearStats({ ...save.gearLevels, bamboo_ward: 4 });
-  assert.equal(wardLv2.startingShields, 1);
-  assert.equal(wardLv4.startingShields, 2);
+  assert.equal(wardLv2.startingShields, 0, 'No free starting shields even at upgraded gear levels');
+  assert.equal(wardLv4.startingShields, 0, 'No free starting shields even at max gear levels');
+  assert.ok(wardLv4.chaiBoardDurationBonus > wardLv2.chaiBoardDurationBonus);
 });
 
-test('difficulty auto-advances Easy -> Medium -> Hard cleanly', () => {
+test('difficulty auto-advances Easy -> Medium -> Hard cleanly with 60% longer sprint legs', () => {
   assert.equal(getNextDifficulty('easy'), 'medium');
   assert.equal(getNextDifficulty('medium'), 'hard');
   assert.equal(getNextDifficulty('hard'), 'hard');
@@ -71,9 +87,9 @@ test('difficulty auto-advances Easy -> Medium -> Hard cleanly', () => {
   const hard = getDifficultyConfig('hard');
   assert.ok(easy.baseSpeed < med.baseSpeed && med.baseSpeed < hard.baseSpeed);
   assert.ok(easy.techCoinMultiplier < med.techCoinMultiplier && med.techCoinMultiplier < hard.techCoinMultiplier);
-  assert.equal(easy.legDistance, 1000);
-  assert.equal(med.legDistance, 1200);
-  assert.equal(hard.legDistance, 1400);
+  assert.equal(easy.legDistance, 1600);
+  assert.equal(med.legDistance, 1920);
+  assert.equal(hard.legDistance, 2240);
 });
 
 test('rollRandomWeather covers all 4 unpredictable Indian weather conditions', () => {
@@ -488,15 +504,48 @@ test('shop recommendations detect affordable gear upgrades and skins accurately'
   assert.equal(recBroke.anyAffordable, false);
 });
 
-test('Second Wind Kadak start boost deducts Tech Coins cleanly and rejects when underfunded', () => {
-  const save = { ...createDefaultSaveData(), coins: 40 };
-  const ok = purchaseSecondWindStartBoost(save);
-  assert.equal(ok.purchased, true);
-  assert.equal(ok.next.coins, 40 - SECOND_WIND_COST);
+test('Leg-specific Quick-Time Start Perks (Leg 1 2x Rupee Surge 600 Tech & Leg 2 Spill-Proof Shield 800 Tech) and unavoidable missed roadblock crash', () => {
+  assert.equal(getLegStartPerk('to_teashop'), 'rupee_surge');
+  assert.equal(getLegStartPerk('to_pc_solution'), 'spill_shield');
+  assert.equal(START_PERK_COSTS.rupee_surge, 600);
+  assert.equal(START_PERK_COSTS.spill_shield, 800);
+  assert.equal(SECOND_WIND_COST, 800);
 
-  const fail = purchaseSecondWindStartBoost(ok.next);
-  assert.equal(fail.purchased, false);
-  assert.equal(fail.next.coins, ok.next.coins);
+  const richSave = { ...createDefaultSaveData(), coins: 1500 };
+  const surgeRes = purchaseStartPerk(richSave, 'rupee_surge');
+  assert.equal(surgeRes.purchased, true);
+  assert.equal(surgeRes.rupeeSurgeDurationSec, 15);
+  assert.equal(surgeRes.next.coins, 900);
+
+  const shieldRes = purchaseSecondWindStartBoost(surgeRes.next);
+  assert.equal(shieldRes.purchased, true);
+  assert.equal(shieldRes.next.coins, 100);
+
+  const failLowCoins = purchaseStartPerk(shieldRes.next, 'rupee_surge');
+  assert.equal(failLowCoins.purchased, false);
+  assert.equal(failLowCoins.next.coins, 100);
+
+  // Spill-Proof Shield absorbs a Leg 2 heavy hit without losing ANY tea cup!
+  const protectedHit = resolveStreetHit({
+    leg: 'to_pc_solution',
+    isInvincible: false,
+    shields: 0,
+    teaHitsRemaining: MAX_TEA_HITS,
+    stumbleWarning: false,
+    secondWindAvailable: true,
+    spillShieldAvailable: true,
+    obstacleKind: 'compact_car',
+  });
+  assert.equal(protectedHit.outcome, 'second_wind');
+  assert.equal(protectedHit.remainingTeaHits, MAX_TEA_HITS);
+  assert.equal(protectedHit.remainingSpillShield, false);
+
+  // Unavoidable missed-turn roadblock collision has NO upper Z cutoff (no phasing through!)
+  assert.equal(checkMissedRoadblockTurn(-2.0, false, false), false);
+  assert.equal(checkMissedRoadblockTurn(-0.85, false, false), true);
+  assert.equal(checkMissedRoadblockTurn(4.5, false, false), true);
+  assert.equal(checkMissedRoadblockTurn(1.0, true, false), false);
+  assert.equal(checkMissedRoadblockTurn(1.0, false, true), false);
 });
 
 test('Pothole lane-closures span 36m (2 segments), exclude all traffic/obstacles/pickups from closed lane, and trigger splash hit if entered', () => {
@@ -533,7 +582,7 @@ test('Pothole lane-closures span 36m (2 segments), exclude all traffic/obstacles
   assert.equal(checkPotholeLaneHazard(closedLane, LANE_X[openLane], 0.05), false);
 });
 
-test('Tight Galis and Railway Crossing 90-degree turns resolve cleanly and remain 100% solvable', () => {
+test('Tight Galis and all 5 Assam Roadblocks with Left/Right/Both turns resolve cleanly', () => {
   const gali0 = resolveSegmentZone(9, false);
   const gali1 = resolveSegmentZone(10, false);
   assert.equal(gali0.kind, 'tight_gali');
@@ -552,11 +601,167 @@ test('Tight Galis and Railway Crossing 90-degree turns resolve cleanly and remai
   assert.equal(checkTightGaliCollision(gali0.galiAllowedLanes, LANE_X[blockedOuterLane]).hit, true);
   assert.equal(checkTightGaliCollision(gali0.galiAllowedLanes, LANE_X[gali0.galiAllowedLanes![0]]).hit, false);
 
-  const rail = resolveSegmentZone(15, false);
-  assert.equal(rail.kind, 'railway_turn');
-  assert.ok(rail.turnDirection === -1 || rail.turnDirection === 1);
-  assert.equal(checkRailwayTurnInput(true, rail.turnDirection!, rail.turnDirection!), 'turn_success');
-  assert.equal(checkRailwayTurnInput(true, rail.turnDirection!, (-rail.turnDirection!) as -1 | 1), 'wrong_way');
-  assert.equal(checkRailwayTurnInput(false, rail.turnDirection!, rail.turnDirection!), 'not_in_zone');
+  // Verify all 5 Assam roadblocks and all 3 turn availabilities (left, right, both) appear across cycles
+  const seenBlocks = new Set<string>();
+  const seenTurns = new Set<string>();
+  for (let c = 0; c < 6; c++) {
+    const segIdx = 4 + c * 16 + 11;
+    const z = resolveSegmentZone(segIdx, false);
+    assert.equal(z.kind, 'railway_turn');
+    assert.ok(z.roadblockKind);
+    assert.ok(z.turnAvailability);
+    seenBlocks.add(z.roadblockKind!);
+    seenTurns.add(z.turnAvailability!);
+  }
+  assert.equal(seenBlocks.size, ASSAM_ROADBLOCKS.length);
+  assert.deepEqual([...seenTurns].sort(), ['both', 'left', 'right']);
+
+  assert.equal(checkRailwayTurnInput(true, 'left', -1), 'turn_success');
+  assert.equal(checkRailwayTurnInput(true, 'left', 1), 'wrong_way');
+  assert.equal(checkRailwayTurnInput(true, 'right', 1), 'turn_success');
+  assert.equal(checkRailwayTurnInput(true, 'right', -1), 'wrong_way');
+  assert.equal(checkRailwayTurnInput(true, 'both', -1), 'turn_success');
+  assert.equal(checkRailwayTurnInput(true, 'both', 1), 'turn_success');
+  assert.equal(checkRailwayTurnInput(false, 'both', 1), 'not_in_zone');
 });
+
+test('80m No-Power-Up Buffer Zone blocks power-ups in first 80m and last 80m of every leg', () => {
+  assert.equal(POWERUP_BUFFER_METERS, 80);
+  assert.equal(isPowerUpSpawnAllowed(0, 1000), false);
+  assert.equal(isPowerUpSpawnAllowed(72, 1000), false);
+  assert.equal(isPowerUpSpawnAllowed(80, 1000), true);
+  assert.equal(isPowerUpSpawnAllowed(920, 1000), true);
+  assert.equal(isPowerUpSpawnAllowed(921, 1000), false);
+  assert.equal(isPowerUpSpawnAllowed(980, 1000), false);
+
+  // Confirm generateSegmentPattern spawns zero power-ups inside start/end 80m buffers
+  for (const dist of [18, 54, 72, 936, 972]) {
+    const pat = generateSegmentPattern(5, 1, () => 0.5, {
+      leg: 'to_teashop',
+      difficulty: 'easy',
+      spawnedDistMeters: dist,
+      legTargetDistanceMeters: 1000,
+    });
+    const hasPowerUp = pat.pickups.some((p) => p.type === 'powerup');
+    assert.equal(hasPowerUp, false, `Power-up must NOT spawn at ${dist}m of a 1000m leg`);
+  }
+});
+
+test('clampChaserXToValidLanes keeps chasers out of buildings, Tight Gali walls, and closed pothole lanes', () => {
+  // Normal 3-lane street: clamped well inside road bounds (never inside buildings at ±3.9m)
+  assert.ok(clampChaserXToValidLanes(4.8, [0, 1, 2]) <= LANE_X[2] + 0.36);
+  assert.ok(clampChaserXToValidLanes(-5.0, [0, 1, 2]) >= LANE_X[0] - 0.36);
+
+  // 1-lane Tight Gali [1]: strictly confined to center lane
+  assert.ok(Math.abs(clampChaserXToValidLanes(-2.4, [1])) <= 0.56);
+  assert.ok(Math.abs(clampChaserXToValidLanes(2.6, [1])) <= 0.56);
+
+  // 2-lane Tight Gali [0, 1]: never enters closed right lane 2
+  assert.ok(clampChaserXToValidLanes(2.4, [0, 1]) <= LANE_X[1] + 0.56);
+
+  // Center lane pothole closed -> allowedLanes [0, 2]: snaps cleanly out of center lane 1
+  const snappedLeft = clampChaserXToValidLanes(-0.2, [0, 2]);
+  const snappedRight = clampChaserXToValidLanes(0.2, [0, 2]);
+  assert.ok(Math.abs(snappedLeft - LANE_X[0]) <= 0.56);
+  assert.ok(Math.abs(snappedRight - LANE_X[2]) <= 0.56);
+});
+
+test('Persistent 2-strike Udhaar system tracks debt, enforces hard refusal on 3rd strike, and settles via Rupees or Tech Coins', () => {
+  assert.equal(MAX_UDHAAR_STRIKES, 2);
+  assert.equal(UDHAAR_PENALTY_SEC, 12);
+  assert.equal(UDHAAR_SECOND_PENALTY_SEC, 18);
+  assert.equal(UDHAAR_TECH_COINS_PER_10_RUPEES, 50);
+
+  // 1st strike: udhaarCount 0 -> 1, owed ₹10, +12s penalty
+  const strike1 = resolveTeaTierPurchase({
+    tier: 'udhaar',
+    runCoins: 4,
+    udhaarCount: 0,
+    udhaarOwedRupees: 0,
+  });
+  assert.equal(strike1.paid, true);
+  assert.equal(strike1.usedUdhaar, true);
+  assert.equal(strike1.udhaarRefused, false);
+  assert.equal(strike1.timePenaltySec, 12);
+  assert.equal(strike1.nextUdhaarCount, 1);
+  assert.equal(strike1.nextUdhaarOwedRupees, 10);
+
+  // Cash tea blocked while ₹10 Udhaar tab is unpaid
+  const blockedCash = resolveTeaTierPurchase({
+    tier: 'boss_only',
+    runCoins: 15,
+    udhaarCount: 1,
+    udhaarOwedRupees: 10,
+  });
+  assert.equal(blockedCash.paid, false);
+
+  // 2nd strike: udhaarCount 1 -> 2, owed ₹20, +18s shameless penalty
+  const strike2 = resolveTeaTierPurchase({
+    tier: 'udhaar',
+    runCoins: 3,
+    udhaarCount: 1,
+    udhaarOwedRupees: 10,
+  });
+  assert.equal(strike2.paid, true);
+  assert.equal(strike2.usedUdhaar, true);
+  assert.equal(strike2.udhaarRefused, false);
+  assert.equal(strike2.timePenaltySec, 18);
+  assert.equal(strike2.nextUdhaarCount, 2);
+  assert.equal(strike2.nextUdhaarOwedRupees, 20);
+
+  // 3rd attempt: HARD REFUSAL!
+  const strike3Refused = resolveTeaTierPurchase({
+    tier: 'udhaar',
+    runCoins: 2,
+    udhaarCount: 2,
+    udhaarOwedRupees: 20,
+  });
+  assert.equal(strike3Refused.paid, false);
+  assert.equal(strike3Refused.udhaarRefused, true);
+  assert.equal(strike3Refused.nextUdhaarCount, 2);
+  assert.equal(strike3Refused.nextUdhaarOwedRupees, 20);
+
+  // Settlement via Leg 1 Rupees
+  const saveWithDebt = {
+    ...createDefaultSaveData(),
+    coins: 240,
+    udhaarCount: 2,
+    udhaarOwedRupees: 20,
+  };
+  const failRupees = settleUdhaarWithRupees(saveWithDebt, 15);
+  assert.equal(failRupees.settled, false);
+  assert.equal(failRupees.next.udhaarOwedRupees, 20);
+
+  const okRupees = settleUdhaarWithRupees(saveWithDebt, 35);
+  assert.equal(okRupees.settled, true);
+  assert.equal(okRupees.remainingRupees, 15);
+  assert.equal(okRupees.next.udhaarCount, 0);
+  assert.equal(okRupees.next.udhaarOwedRupees, 0);
+
+  // Settlement via PC Tech Coins (50 per ₹10 owed => 100 Tech Coins for ₹20)
+  assert.equal(getUdhaarTechCoinCost(10), 50);
+  assert.equal(getUdhaarTechCoinCost(20), 100);
+  const okTech = settleUdhaarWithTechCoins(saveWithDebt);
+  assert.equal(okTech.settled, true);
+  assert.equal(okTech.cost, 100);
+  assert.equal(okTech.next.coins, 140);
+  assert.equal(okTech.next.udhaarCount, 0);
+  assert.equal(okTech.next.udhaarOwedRupees, 0);
+
+  const brokeTech = settleUdhaarWithTechCoins({ ...saveWithDebt, coins: 60 });
+  assert.equal(brokeTech.settled, false);
+  assert.equal(brokeTech.next.coins, 60);
+});
+
+test('resolveEndingSfxKind maps all 5 Boss Verdict / Ending outcomes accurately', () => {
+  assert.equal(resolveEndingSfxKind('stageclear', 'vip_party'), 'perfect_fanfare');
+  assert.equal(resolveEndingSfxKind('stageclear', 'double_win'), 'boss_and_me_chime');
+  assert.equal(resolveEndingSfxKind('stageclear', 'half_empty'), 'damaged_barely_made_it');
+  assert.equal(resolveEndingSfxKind('stageclear', 'empty_cup'), 'damaged_barely_made_it');
+  assert.equal(resolveEndingSfxKind('stageclear', 'boss_only_sad'), 'damaged_barely_made_it');
+  assert.equal(resolveEndingSfxKind('stageclear', 'scolded'), 'udhaar_late_scold');
+  assert.equal(resolveEndingSfxKind('caught', 'angry_work'), 'caught_wipeout');
+  assert.equal(resolveEndingSfxKind('caught', null), 'caught_wipeout');
+});
+
 

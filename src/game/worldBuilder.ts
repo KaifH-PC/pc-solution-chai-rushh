@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ObstacleKind, PowerUpKind, WeatherId } from './types';
+import { ObstacleKind, PowerUpKind, RoadblockKind, TurnAvailability, WeatherId } from './types';
 import { LANE_X } from './progression';
 
 export const SEGMENT_LENGTH = 18;
@@ -30,6 +30,7 @@ export interface BazaarTexturePack {
   techCoinMap: THREE.CanvasTexture;
   turnLeftSign: THREE.CanvasTexture;
   turnRightSign: THREE.CanvasTexture;
+  turnBothSign: THREE.CanvasTexture;
 }
 
 // Shared reusable low-overhead geometries & materials for smooth mobile performance
@@ -2123,7 +2124,9 @@ export function createObstacleMesh(
 export function createStreetSegment(
   segIndex: number,
   textures: BazaarTexturePack,
-  roadMat: THREE.MeshStandardMaterial
+  roadMat: THREE.MeshStandardMaterial,
+  openTurnSides?: { left: boolean; right: boolean },
+  clearOverhead = false
 ): THREE.Group {
   const seg = new THREE.Group();
   const isTitleZone = segIndex === 0;
@@ -2153,34 +2156,63 @@ export function createStreetSegment(
   const facadePool = isTitleZone ? textures.titleFacades : textures.facades;
 
   for (const side of [-1, 1]) {
-    const sw = new THREE.Mesh(sharedGeos.sidewalkBox, sidewalkMat);
-    sw.position.set(side * (ROAD_WIDTH / 2 + 1.8), 0.11, -SEGMENT_LENGTH / 2);
-    sw.receiveShadow = true;
-    seg.add(sw);
+    const sideOpen = side < 0 ? Boolean(openTurnSides?.left) : Boolean(openTurnSides?.right);
 
-    for (let k = 0; k < 6; k++) {
-      dummy.position.set(
-        side * (ROAD_WIDTH / 2 + 0.1),
-        0.12,
-        -1.5 - k * (SEGMENT_LENGTH / 6)
-      );
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      if (k % 2 === 0) {
-        yellowCurbMatrices.push(dummy.matrix.clone());
-      } else {
-        darkCurbMatrices.push(dummy.matrix.clone());
+    if (sideOpen) {
+      // Leave the entire turn mouth (z = -0.8..-11.2) 100% open for the real intersecting asphalt side street!
+      const rearSw = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.22, 6.2), sidewalkMat);
+      rearSw.position.set(side * (ROAD_WIDTH / 2 + 1.8), 0.11, -14.9);
+      rearSw.receiveShadow = true;
+      seg.add(rearSw);
+
+      // Only place rear curbs past the intersection mouth
+      for (let k = 4; k < 6; k++) {
+        dummy.position.set(
+          side * (ROAD_WIDTH / 2 + 0.1),
+          0.12,
+          -1.5 - k * (SEGMENT_LENGTH / 6)
+        );
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        if (k % 2 === 0) yellowCurbMatrices.push(dummy.matrix.clone());
+        else darkCurbMatrices.push(dummy.matrix.clone());
+      }
+    } else {
+      const sw = new THREE.Mesh(sharedGeos.sidewalkBox, sidewalkMat);
+      sw.position.set(side * (ROAD_WIDTH / 2 + 1.8), 0.11, -SEGMENT_LENGTH / 2);
+      sw.receiveShadow = true;
+      seg.add(sw);
+
+      for (let k = 0; k < 6; k++) {
+        dummy.position.set(
+          side * (ROAD_WIDTH / 2 + 0.1),
+          0.12,
+          -1.5 - k * (SEGMENT_LENGTH / 6)
+        );
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        if (k % 2 === 0) {
+          yellowCurbMatrices.push(dummy.matrix.clone());
+        } else {
+          darkCurbMatrices.push(dummy.matrix.clone());
+        }
       }
     }
 
     for (let b = 0; b < 2; b++) {
+      // At a 90-degree turn opening, skip the front building completely so there is ZERO solid wall blocking the turn!
+      if (sideOpen && b === 0) continue;
+
       const seed = segIndex * 11 + b * 5 + (side > 0 ? 3 : 0);
       const facadeIdx = (segIndex * 4 + (side > 0 ? 2 : 0) + b) % facadePool.length;
       const height = 7.6 + ((segIndex * 7 + b * 3 + (side > 0 ? 1 : 0)) % 4) * 1.45;
       const bWidth = 6.2;
-      const bDepth = SEGMENT_LENGTH / 2 - 0.32;
-      const buildingCenterZ = -bDepth / 2 - b * (SEGMENT_LENGTH / 2) - 0.16;
+      const bDepth = sideOpen ? 5.8 : SEGMENT_LENGTH / 2 - 0.32;
+      const buildingCenterZ = sideOpen
+        ? -14.9
+        : -bDepth / 2 - b * (SEGMENT_LENGTH / 2) - 0.16;
       const wallFaceX = side * (ROAD_WIDTH / 2 + 3.05);
 
       const bMesh = new THREE.Mesh(
@@ -2198,7 +2230,8 @@ export function createStreetSegment(
       if (!isTitleZone) {
         for (const wy of [4.85, 6.95]) {
           if (wy + 0.85 > height) continue;
-          for (const dz of [-2.1, 2.1]) {
+          const dzList = sideOpen ? [0] : [-2.1, 2.1];
+          for (const dz of dzList) {
             dummy.position.set(wallFaceX - side * 0.06, wy + 0.72, buildingCenterZ + dz);
             dummy.rotation.set(0, 0, 0);
             dummy.scale.set(0.75, 1, 1);
@@ -2220,7 +2253,7 @@ export function createStreetSegment(
       awning.receiveShadow = true;
       seg.add(awning);
 
-      if (seed % 2 === 0 || isTitleZone) {
+      if ((seed % 2 === 0 || isTitleZone) && !sideOpen) {
         const acZ = buildingCenterZ + (b === 0 ? 1.8 : -1.8);
         dummy.position.set(wallFaceX - side * 0.22, 3.85, acZ);
         dummy.rotation.set(0, 0, 0);
@@ -2233,7 +2266,7 @@ export function createStreetSegment(
         acFanMatrices.push(dummy.matrix.clone());
       }
 
-      if (seed % 3 === 1 || isTitleZone) {
+      if ((seed % 3 === 1 || isTitleZone) && !sideOpen) {
         dummy.position.set(wallFaceX - side * 0.16, 1.48, buildingCenterZ + (b === 0 ? -2.4 : 2.2));
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
@@ -2241,7 +2274,7 @@ export function createStreetSegment(
         elecBoxMatrices.push(dummy.matrix.clone());
       }
 
-      if (seed % 3 === 0) {
+      if (seed % 3 === 0 && !sideOpen) {
         const stackCount = 2 + (seed % 2);
         const stackZ = buildingCenterZ + (b === 0 ? -1.4 : 1.5);
         for (let s = 0; s < stackCount; s++) {
@@ -2264,7 +2297,7 @@ export function createStreetSegment(
       }
     }
 
-    if (!isTitleZone) {
+    if (!isTitleZone && !sideOpen && !clearOverhead) {
       const lampPole = new THREE.Mesh(sharedGeos.lampPole, sharedMats.lampMetal);
       lampPole.position.set(side * (ROAD_WIDTH / 2 + 0.65), 2.8, -SEGMENT_LENGTH * 0.5);
       lampPole.castShadow = true;
@@ -2314,7 +2347,7 @@ export function createStreetSegment(
     addInstanced(sharedGeos.printerBox, printerMat, printerBoxMatrices, true, true);
   }
 
-  if (segIndex % 2 === 1) {
+  if (segIndex % 2 === 1 && !clearOverhead) {
     for (let i = 0; i < 9; i++) {
       const t = i / 8;
       const x = -ROAD_WIDTH / 2 - 0.5 + t * (ROAD_WIDTH + 1.0);
@@ -2443,9 +2476,11 @@ export function createPotholeLaneClosureMesh(
 }
 
 /**
- * Tight Gali (Narrow Indian Alleyway) 3D Overlay:
- * Squeezes colorful Indian shopfronts, overhanging balconies, cloth tarps, stacked market crates,
- * and tangled overhead black power cables inward from whichever outer lane(s) are closed!
+ * Authentic Open-Air Indian Tight Gali (Narrow Bazaar Alleyway):
+ * - 100% open sky above (NO ceiling, roof, overhead beams, or camera-blocking wires)
+ * - Encroaching market shopfront walls on closed outer side(s) squeezing the road to 1–2 playable lanes
+ * - Authentic Indian alley wall details: corrugated metal shutters, colorful bazaar posters,
+ *   vertical iron/PVC drainpipes, yellow-black striped entry bollards, and painted lane-guide strips
  */
 export function createTightGaliOverlay(
   allowedLanes: number[],
@@ -2455,286 +2490,692 @@ export function createTightGaliOverlay(
   const blockLeft = !allowedLanes.includes(0);
   const blockRight = !allowedLanes.includes(2);
 
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a4724, roughness: 0.82 });
-  const cableMat = new THREE.MeshBasicMaterial({ color: 0x111318 });
-  const tarpColors = [0x1d4ed8, 0xd97706, 0xb91c1c, 0x0f766e];
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a4724, roughness: 0.84 });
+  const pillarMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.65, metalness: 0.28 });
+  const shutterMat = new THREE.MeshStandardMaterial({
+    color: 0x2d6a6a,
+    roughness: 0.52,
+    metalness: 0.35,
+  });
+  const shutterAltMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4d61,
+    roughness: 0.56,
+    metalness: 0.32,
+  });
+  const shutterSlatMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.6,
+    metalness: 0.4,
+  });
+  const pipeMat = new THREE.MeshStandardMaterial({
+    color: 0x94a3b8,
+    roughness: 0.48,
+    metalness: 0.55,
+  });
+  const pipeClampMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.6,
+    metalness: 0.4,
+  });
+  const posterMats = [
+    new THREE.MeshBasicMaterial({ color: 0xf59e0b }),
+    new THREE.MeshBasicMaterial({ color: 0xec4899 }),
+    new THREE.MeshBasicMaterial({ color: 0x06b6d4 }),
+    new THREE.MeshBasicMaterial({ color: 0xef4444 }),
+    new THREE.MeshBasicMaterial({ color: 0x84cc16 }),
+  ];
+  const posterFrameMat = new THREE.MeshBasicMaterial({ color: 0xfff7ed });
+  const corniceMat = new THREE.MeshStandardMaterial({ color: 0xd6bfa2, roughness: 0.85 });
+  const guideMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
 
   const buildEncroachingSide = (side: -1 | 1) => {
-    // Encroaches cleanly across the closed outer lane (~2.45m into the street)
     const encroachWidth = 2.45;
     const centerX = side * (ROAD_WIDTH / 2 - encroachWidth / 2 + 0.15);
     const facadeTex = textures.facades[side < 0 ? 0 : 1] ?? textures.facades[0];
+    // Inner face pointing toward the open alley lanes
+    const innerFaceX = centerX - side * (encroachWidth / 2);
 
-    // Projecting ground-level shopfront extension + upper overhanging concrete balcony
+    // Tall open-air bazaar shopfront side-wall blocking the closed lane (no roof spanning the road!)
     const shopWall = new THREE.Mesh(
-      new THREE.BoxGeometry(encroachWidth, 6.8, SEGMENT_LENGTH - 0.3),
+      new THREE.BoxGeometry(encroachWidth, 5.8, SEGMENT_LENGTH - 0.15),
       new THREE.MeshStandardMaterial({ map: facadeTex, roughness: 0.84 })
     );
-    shopWall.position.set(centerX, 3.4, -SEGMENT_LENGTH / 2);
+    shopWall.position.set(centerX, 2.9, -SEGMENT_LENGTH / 2);
     shopWall.castShadow = true;
     shopWall.receiveShadow = true;
     g.add(shopWall);
 
-    // Colorful slanted cloth tarp awning overhanging the narrow gali
-    const tarpMat = new THREE.MeshStandardMaterial({
-      color: tarpColors[side < 0 ? 0 : 1],
-      roughness: 0.78,
-    });
-    const tarp = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, SEGMENT_LENGTH - 0.8), tarpMat);
-    tarp.position.set(centerX - side * (encroachWidth / 2 + 0.35), 3.35, -SEGMENT_LENGTH / 2);
-    tarp.rotation.z = side * 0.34;
-    tarp.castShadow = true;
-    g.add(tarp);
+    // Masonry rooftop parapet trim strictly on top of the side building wall itself
+    const parapet = new THREE.Mesh(
+      new THREE.BoxGeometry(encroachWidth + 0.14, 0.24, SEGMENT_LENGTH - 0.1),
+      corniceMat
+    );
+    parapet.position.set(centerX, 5.9, -SEGMENT_LENGTH / 2);
+    g.add(parapet);
 
-    // Bamboo support poles & stacked wooden market crates right at the squeezed inner edge
-    const innerEdgeX = centerX - side * (encroachWidth / 2 + 0.08);
-    for (let p = 0; p < 4; p++) {
-      const pz = -2.2 - p * 4.5;
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 3.3, 8), woodMat);
-      pole.position.set(innerEdgeX, 1.65, pz);
-      pole.castShadow = true;
-      g.add(pole);
+    // Corrugated rolled-down metal shop shutters recessed along the lower alley wall
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const sz = -3.2 - sIdx * 5.6;
+      const shutter = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 2.25, 3.6),
+        sIdx % 2 === 0 ? shutterMat : shutterAltMat
+      );
+      shutter.position.set(innerFaceX - side * 0.03, 1.18, sz);
+      g.add(shutter);
 
-      if (p % 2 === 0) {
-        const crate = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.65, 0.72), woodMat);
-        crate.position.set(innerEdgeX + side * 0.25, 0.33, pz - 1.1);
+      // Horizontal shutter ribs + bottom steel lock bar
+      for (let r = 0; r < 4; r++) {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 3.56), shutterSlatMat);
+        rib.position.set(innerFaceX - side * 0.04, 0.42 + r * 0.52, sz);
+        g.add(rib);
+      }
+
+      // Small compact shop signboard flush above each shutter
+      const signBoard = new THREE.Mesh(
+        new THREE.BoxGeometry(0.12, 0.48, 3.2),
+        posterMats[(sIdx + (side > 0 ? 2 : 0)) % posterMats.length]
+      );
+      signBoard.position.set(innerFaceX - side * 0.05, 2.66, sz);
+      g.add(signBoard);
+    }
+
+    // Colorful Indian market posters pasted flush onto the alley wall pillars & upper plaster
+    for (let pIdx = 0; pIdx < 4; pIdx++) {
+      const pz = -1.3 - pIdx * 4.7;
+      const py = pIdx % 2 === 0 ? 1.55 : 3.55;
+      const posterBg = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.92, 0.72), posterFrameMat);
+      posterBg.position.set(innerFaceX - side * 0.03, py, pz);
+      g.add(posterBg);
+
+      const posterArt = new THREE.Mesh(
+        new THREE.BoxGeometry(0.06, 0.78, 0.58),
+        posterMats[(pIdx + (side < 0 ? 1 : 3)) % posterMats.length]
+      );
+      posterArt.position.set(innerFaceX - side * 0.04, py, pz);
+      g.add(posterArt);
+    }
+
+    // Vertical galvanized iron/PVC side drainpipes & mounting clamps running up the alley wall
+    for (let dIdx = 0; dIdx < 3; dIdx++) {
+      const dz = -0.75 - dIdx * 6.0;
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 5.45, 7), pipeMat);
+      pipe.position.set(innerFaceX - side * 0.08, 2.8, dz);
+      g.add(pipe);
+
+      // Small pipe elbow feeding out of the upper wall
+      const elbow = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.12), pipeClampMat);
+      elbow.position.set(innerFaceX - side * 0.04, 5.45, dz);
+      g.add(elbow);
+
+      for (const clampY of [1.2, 3.1, 4.7]) {
+        const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.16), pipeClampMat);
+        clamp.position.set(innerFaceX - side * 0.06, clampY, dz);
+        g.add(clamp);
+      }
+    }
+
+    // Wall buttress pilasters & flush wooden bazaar crates
+    for (let p = 0; p < 3; p++) {
+      const pz = -5.9 - p * 5.6;
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 5.7, 0.28), pillarMat);
+      pillar.position.set(innerFaceX - side * 0.04, 2.85, pz);
+      g.add(pillar);
+
+      if (p === 1) {
+        const crate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.52, 0.62), woodMat);
+        crate.position.set(innerFaceX - side * 0.14, 0.26, pz + 0.5);
         crate.castShadow = true;
         g.add(crate);
       }
     }
 
-    // Yellow-black hazard bumper strip along the entry edge so the squeeze reads clearly from afar
-    const entryPillar = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 2.5, 0.28),
-      sharedMats.curbYellow
-    );
-    entryPillar.position.set(innerEdgeX, 1.25, -0.35);
-    g.add(entryPillar);
+    // High-contrast yellow/black striped corner warning pillar at the alley entry
+    for (let s = 0; s < 5; s++) {
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.28, 0.54, 0.28),
+        s % 2 === 0 ? sharedMats.curbYellow : sharedMats.curbCharcoal
+      );
+      strip.position.set(innerFaceX - side * 0.05, 0.3 + s * 0.54, -0.25);
+      g.add(strip);
+    }
   };
 
   if (blockLeft) buildEncroachingSide(-1);
   if (blockRight) buildEncroachingSide(1);
 
-  // Dense overhead hanging Indian electrical cable tangles spanning across the narrow gali
-  for (let c = 0; c < 5; c++) {
-    const cz = -2.0 - c * 3.5;
-    const sagY = 4.2 + (c % 2) * 0.45;
-    const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-ROAD_WIDTH / 2 - 0.4, sagY + 0.75, cz),
-      new THREE.Vector3(-1.3, sagY + 0.15, cz + 0.25),
-      new THREE.Vector3(0, sagY - 0.15, cz - 0.1),
-      new THREE.Vector3(1.3, sagY + 0.1, cz + 0.2),
-      new THREE.Vector3(ROAD_WIDTH / 2 + 0.4, sagY + 0.7, cz),
-    ]);
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.032, 5, false), cableMat));
+  // Painted bright cyan lane-guide dashes down the 1–2 open playable lane(s)
+  for (const lane of allowedLanes) {
+    const lx = LANE_X[lane];
+    for (let d = 0; d < 4; d++) {
+      const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 2.2), guideMat);
+      dash.rotation.x = -Math.PI / 2;
+      dash.position.set(lx, 0.032, -2.2 - d * 4.3);
+      g.add(dash);
+    }
   }
 
   return g;
 }
 
-export interface RailwayCrossingVisual {
+export interface RoadblockIntersectionVisual {
   group: THREE.Group;
-  trainGroup: THREE.Group;
-  redLightLeft: THREE.Mesh;
-  redLightRight: THREE.Mesh;
-  turnDir: -1 | 1;
+  kind: RoadblockKind;
+  turnAvailability: TurnAvailability;
+  trainGroup?: THREE.Group;
+  trainDir?: -1 | 1;
+  redLightLeft?: THREE.Mesh;
+  redLightRight?: THREE.Mesh;
+  hazardLights?: THREE.Mesh[];
+  elephantTrunk?: THREE.Group;
+  elephantEars?: THREE.Mesh[];
+  rhinoHead?: THREE.Group;
+  cowParts?: THREE.Group[];
 }
 
 /**
- * Iconic Indian Railway Level-Crossing with a 90-degree Left/Right Side-Street Turn:
- * - Intersecting 90-degree dark asphalt side street branching Left (-1) or Right (+1) before the tracks
- * - Yellow-and-black striped lowering boom barrier blocking the straight road
- * - Twin flashing alternating red railway warning lights
- * - Passing Indian Express Train (red/yellow WAP electric loco + blue ICF passenger coaches)
- * - Huge glowing directional diversion signboard (← TURN LEFT / TURN RIGHT →)
+ * Builds a REAL intersecting 90-degree Assam street junction (Left Only, Right Only, or Both T-Junction)
+ * with open branching asphalt side street(s), glowing road-painted turn arrows, corner buildings,
+ * overhead diversion board, and one of 5 iconic Assam roadblocks blocking the straight path:
+ * 1. train_crossing  2. road_accident  3. elephant  4. rhino  5. cows
  */
-export function createRailwayCrossingMesh(
-  turnDir: -1 | 1,
+export function createAssamRoadblockIntersection(
+  kind: RoadblockKind,
+  turnAvailability: TurnAvailability,
   textures: BazaarTexturePack,
   roadMat: THREE.MeshStandardMaterial
-): RailwayCrossingVisual {
+): RoadblockIntersectionVisual {
   const group = new THREE.Group();
+  const openLeft = turnAvailability === 'left' || turnAvailability === 'both';
+  const openRight = turnAvailability === 'right' || turnAvailability === 'both';
 
-  // Intersecting 90-degree side street branching Left (-1) or Right (+1) around z = -7.2
-  const sideRoad = new THREE.Mesh(
-    new THREE.PlaneGeometry(24, 8.2),
-    roadMat.clone()
-  );
-  sideRoad.rotation.x = -Math.PI / 2;
-  sideRoad.position.set(turnDir * (ROAD_WIDTH / 2 + 12), 0.015, -7.2);
-  sideRoad.receiveShadow = true;
-  group.add(sideRoad);
+  const sideRoadMat = roadMat.clone();
+  const arrowGoldMat = new THREE.MeshBasicMaterial({ color: 0xfde047, side: THREE.DoubleSide });
+  const arrowCyanMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide });
 
-  // Side street corner curbs + glowing amber road chevron arrows leading into the turn!
-  const chevronMat = new THREE.MeshBasicMaterial({
-    color: 0xfde047,
-    side: THREE.DoubleSide,
-  });
-  for (let i = 0; i < 3; i++) {
-    const chev = new THREE.Mesh(new THREE.ConeGeometry(0.62, 1.15, 3), chevronMat);
-    chev.rotation.x = -Math.PI / 2;
-    chev.rotation.z = turnDir === -1 ? Math.PI / 2 : -Math.PI / 2;
-    chev.position.set(turnDir * (0.4 + i * 2.1), 0.05, -7.2);
-    group.add(chev);
-  }
+  const buildBranchingSideRoad = (dir: -1 | 1) => {
+    // 28m long, 9.6m wide real intersecting asphalt side street branching cleanly into the side opening!
+    const sideRoad = new THREE.Mesh(new THREE.PlaneGeometry(28, 9.6), sideRoadMat);
+    sideRoad.rotation.x = -Math.PI / 2;
+    sideRoad.position.set(dir * (ROAD_WIDTH / 2 + 14), 0.016, -6.0);
+    sideRoad.receiveShadow = true;
+    group.add(sideRoad);
 
-  // Gravel railway ballast bed & perpendicular steel tracks at z = -14.2
-  const ballast = new THREE.Mesh(
-    new THREE.BoxGeometry(52, 0.14, 4.4),
-    new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.96 })
-  );
-  ballast.position.set(0, 0.07, -14.2);
-  ballast.receiveShadow = true;
-  group.add(ballast);
+    // Painted center dashed divider lines down the branching side street
+    const dashMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+    for (let i = 0; i < 6; i++) {
+      const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.2), dashMat);
+      dash.rotation.x = -Math.PI / 2;
+      dash.position.set(dir * (ROAD_WIDTH / 2 + 2.5 + i * 4.2), 0.025, -6.0);
+      group.add(dash);
+    }
 
-  const sleeperMat = new THREE.MeshStandardMaterial({ color: 0x3b2618, roughness: 0.92 });
-  for (let x = -22; x <= 22; x += 1.45) {
-    const sleeper = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.12, 2.75), sleeperMat);
-    sleeper.position.set(x, 0.14, -14.2);
-    group.add(sleeper);
-  }
+    // Yellow/black corner curbs framing the near (z = -1.1) and far (z = -10.9) edges of the side street
+    for (const edgeZ of [-1.1, -10.9]) {
+      for (let k = 0; k < 8; k++) {
+        const curb = new THREE.Mesh(
+          new THREE.BoxGeometry(2.8, 0.24, 0.24),
+          k % 2 === 0 ? sharedMats.curbYellow : sharedMats.curbCharcoal
+        );
+        curb.position.set(dir * (ROAD_WIDTH / 2 + 1.6 + k * 2.9), 0.12, edgeZ);
+        group.add(curb);
+      }
+    }
 
-  const railMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    metalness: 0.82,
-    roughness: 0.28,
-  });
-  for (const rz of [-13.35, -15.05]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(52, 0.14, 0.13), railMat);
-    rail.position.set(0, 0.22, rz);
-    group.add(rail);
-  }
+    // Corner bazaar buildings flanking the far side of the branching road so it reads like a real city street!
+    for (let b = 0; b < 2; b++) {
+      const bTex = textures.facades[(b + (dir > 0 ? 2 : 0)) % textures.facades.length];
+      const farCorner = new THREE.Mesh(
+        new THREE.BoxGeometry(8.2, 8.4 + b * 1.4, 5.2),
+        new THREE.MeshStandardMaterial({ map: bTex, roughness: 0.82 })
+      );
+      farCorner.position.set(dir * (ROAD_WIDTH / 2 + 6.5 + b * 9.5), (8.4 + b * 1.4) / 2, -14.1);
+      farCorner.castShadow = true;
+      group.add(farCorner);
+    }
 
-  // Yellow-and-black striped Indian Railway Boom Barrier blocking all 3 lanes at z = -11.6
+    // Glowing road-painted turn chevron arrows guiding into the open side street!
+    for (let i = 0; i < 3; i++) {
+      const chev = new THREE.Mesh(
+        new THREE.ConeGeometry(0.68, 1.25, 3),
+        i === 0 ? arrowCyanMat : arrowGoldMat
+      );
+      chev.rotation.x = -Math.PI / 2;
+      chev.rotation.z = dir === -1 ? Math.PI / 2 : -Math.PI / 2;
+      chev.position.set(dir * (0.65 + i * 2.3), 0.052, -6.0);
+      group.add(chev);
+    }
+  };
+
+  if (openLeft) buildBranchingSideRoad(-1);
+  if (openRight) buildBranchingSideRoad(1);
+
+  // Overhead Glowing Directional Diversion Signboard mounted above the roadblock at z = -11.55
   const postWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
   const postRedMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
   for (const side of [-1, 1]) {
     const px = side * (ROAD_WIDTH / 2 + 0.35);
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.34, 3.6, 0.34), postWhiteMat);
-    post.position.set(px, 1.8, -11.6);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.32, 4.4, 0.32), postWhiteMat);
+    post.position.set(px, 2.2, -11.55);
     post.castShadow = true;
     group.add(post);
 
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.37, 0.6, 0.37), postRedMat);
-    stripe.position.set(px, 1.4, -11.6);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.6, 0.35), postRedMat);
+    stripe.position.set(px, 1.4, -11.55);
     group.add(stripe);
   }
 
-  // Striped horizontal boom bar across the entire road
-  const stripeCount = 12;
-  const barWidth = ROAD_WIDTH + 0.4;
-  const stepW = barWidth / stripeCount;
-  for (let s = 0; s < stripeCount; s++) {
-    const segBar = new THREE.Mesh(
-      new THREE.BoxGeometry(stepW, 0.26, 0.18),
-      s % 2 === 0 ? sharedMats.curbYellow : sharedMats.curbCharcoal
-    );
-    segBar.position.set(-barWidth / 2 + stepW * (s + 0.5), 1.32, -11.6);
-    segBar.castShadow = true;
-    group.add(segBar);
-  }
-
-  // Twin alternating flashing red railway warning beacons
-  const makeBeacon = (x: number): THREE.Mesh => {
-    const housing = new THREE.Mesh(
-      new THREE.BoxGeometry(0.54, 0.54, 0.3),
-      sharedMats.curbCharcoal
-    );
-    housing.position.set(x, 3.25, -11.5);
-    group.add(housing);
-    const light = new THREE.Mesh(
-      new THREE.SphereGeometry(0.2, 12, 12),
-      new THREE.MeshBasicMaterial({ color: 0xef4444 })
-    );
-    light.position.set(x, 3.25, -11.3);
-    group.add(light);
-    return light;
-  };
-  const redLightLeft = makeBeacon(-ROAD_WIDTH / 2 - 0.35);
-  const redLightRight = makeBeacon(ROAD_WIDTH / 2 + 0.35);
-
-  // Huge Glowing Directional Turn Signboard mounted prominently above the barrier!
-  const signTex = turnDir === -1 ? textures.turnLeftSign : textures.turnRightSign;
+  const signTex =
+    turnAvailability === 'both'
+      ? textures.turnBothSign
+      : turnAvailability === 'left'
+        ? textures.turnLeftSign
+        : textures.turnRightSign;
   const signMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(6.8, 2.7, 0.24),
+    new THREE.BoxGeometry(7.2, 2.55, 0.24),
     new THREE.MeshStandardMaterial({
       map: signTex,
       emissive: 0xfff3b0,
       emissiveMap: signTex,
-      emissiveIntensity: 0.42,
+      emissiveIntensity: 0.44,
       roughness: 0.32,
     })
   );
-  signMesh.position.set(0, 3.65, -11.55);
+  signMesh.position.set(0, 4.35, -11.55);
   signMesh.castShadow = true;
   group.add(signMesh);
 
-  // === PASSING INDIAN EXPRESS TRAIN (WAP Electric Locomotive + 3 Classic ICF Blue Coaches) ===
-  const trainGroup = new THREE.Group();
-  trainGroup.position.set(-22 * turnDir, 0.3, -14.2);
+  const visual: RoadblockIntersectionVisual = {
+    group,
+    kind,
+    turnAvailability,
+  };
 
-  const locoRedMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.38, metalness: 0.28 });
-  const locoYellowMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.36 });
-  const coachBlueMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.42, metalness: 0.22 });
-  const coachStripeMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.45 });
-  const windowGlowMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
-  const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6, metalness: 0.5 });
+  // === BUILD THE SPECIFIC ASSAM STREET ROADBLOCK AT z = -11.6 ===
+  if (kind === 'train_crossing') {
+    const trainDir: -1 | 1 = openLeft && !openRight ? -1 : 1;
+    visual.trainDir = trainDir;
 
-  // Locomotive leading car
-  const locoBody = new THREE.Mesh(new THREE.BoxGeometry(10.5, 3.3, 2.6), locoRedMat);
-  locoBody.position.set(0, 1.95, 0);
-  locoBody.castShadow = true;
-  trainGroup.add(locoBody);
-
-  const locoBand = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.65, 2.66), locoYellowMat);
-  locoBand.position.set(0, 1.45, 0);
-  trainGroup.add(locoBand);
-
-  const locoRoof = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.32, 2.2), darkMetalMat);
-  locoRoof.position.set(0, 3.72, 0);
-  trainGroup.add(locoRoof);
-
-  // Warm locomotive headlight on both front/back noses so it glows regardless of sweep direction
-  for (const noseSide of [-1, 1]) {
-    const headlight = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.28, 0.14, 12),
-      new THREE.MeshBasicMaterial({ color: 0xfff7cc })
+    const ballast = new THREE.Mesh(
+      new THREE.BoxGeometry(52, 0.14, 4.4),
+      new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.96 })
     );
-    headlight.rotation.z = Math.PI / 2;
-    headlight.position.set(noseSide * 5.3, 2.8, 0);
-    trainGroup.add(headlight);
-  }
+    ballast.position.set(0, 0.07, -14.2);
+    ballast.receiveShadow = true;
+    group.add(ballast);
 
-  // 3 Iconic Indian Railways ICF Blue Coaches trailing behind the loco
-  for (let c = 1; c <= 3; c++) {
-    const cx = -c * 11.4 * turnDir;
-    const coach = new THREE.Mesh(new THREE.BoxGeometry(10.8, 3.25, 2.58), coachBlueMat);
-    coach.position.set(cx, 1.92, 0);
-    coach.castShadow = true;
-    trainGroup.add(coach);
-
-    const creamStripe = new THREE.Mesh(new THREE.BoxGeometry(10.9, 0.34, 2.64), coachStripeMat);
-    creamStripe.position.set(cx, 2.95, 0);
-    trainGroup.add(creamStripe);
-
-    for (let w = -3; w <= 3; w++) {
-      const win = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.82, 2.65), windowGlowMat);
-      win.position.set(cx + w * 1.38, 2.18, 0);
-      trainGroup.add(win);
+    const sleeperMat = new THREE.MeshStandardMaterial({ color: 0x3b2618, roughness: 0.92 });
+    for (let x = -22; x <= 22; x += 1.45) {
+      const sleeper = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.12, 2.75), sleeperMat);
+      sleeper.position.set(x, 0.14, -14.2);
+      group.add(sleeper);
     }
 
-    const bogie = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.45, 2.1), darkMetalMat);
-    bogie.position.set(cx, 0.25, 0);
-    trainGroup.add(bogie);
+    const railMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      metalness: 0.82,
+      roughness: 0.28,
+    });
+    for (const rz of [-13.35, -15.05]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(52, 0.14, 0.13), railMat);
+      rail.position.set(0, 0.22, rz);
+      group.add(rail);
+    }
+
+    // Yellow-and-black striped boom bar across all 3 lanes
+    const stripeCount = 12;
+    const barWidth = ROAD_WIDTH + 0.4;
+    const stepW = barWidth / stripeCount;
+    for (let s = 0; s < stripeCount; s++) {
+      const segBar = new THREE.Mesh(
+        new THREE.BoxGeometry(stepW, 0.26, 0.18),
+        s % 2 === 0 ? sharedMats.curbYellow : sharedMats.curbCharcoal
+      );
+      segBar.position.set(-barWidth / 2 + stepW * (s + 0.5), 1.32, -11.55);
+      segBar.castShadow = true;
+      group.add(segBar);
+    }
+
+    const makeBeacon = (x: number): THREE.Mesh => {
+      const housing = new THREE.Mesh(
+        new THREE.BoxGeometry(0.54, 0.54, 0.3),
+        sharedMats.curbCharcoal
+      );
+      housing.position.set(x, 3.1, -11.45);
+      group.add(housing);
+      const light = new THREE.Mesh(
+        new THREE.SphereGeometry(0.2, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0xef4444 })
+      );
+      light.position.set(x, 3.1, -11.25);
+      group.add(light);
+      return light;
+    };
+    visual.redLightLeft = makeBeacon(-ROAD_WIDTH / 2 - 0.35);
+    visual.redLightRight = makeBeacon(ROAD_WIDTH / 2 + 0.35);
+
+    const trainGroup = new THREE.Group();
+    trainGroup.position.set(-22 * trainDir, 0.3, -14.2);
+
+    const locoRedMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.38, metalness: 0.28 });
+    const locoYellowMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.36 });
+    const coachBlueMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.42, metalness: 0.22 });
+    const coachStripeMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.45 });
+    const windowGlowMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
+    const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6, metalness: 0.5 });
+
+    const locoBody = new THREE.Mesh(new THREE.BoxGeometry(10.5, 3.3, 2.6), locoRedMat);
+    locoBody.position.set(0, 1.95, 0);
+    locoBody.castShadow = true;
+    trainGroup.add(locoBody);
+
+    const locoBand = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.65, 2.66), locoYellowMat);
+    locoBand.position.set(0, 1.45, 0);
+    trainGroup.add(locoBand);
+
+    const locoRoof = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.32, 2.2), darkMetalMat);
+    locoRoof.position.set(0, 3.72, 0);
+    trainGroup.add(locoRoof);
+
+    for (const noseSide of [-1, 1]) {
+      const headlight = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.28, 0.14, 12),
+        new THREE.MeshBasicMaterial({ color: 0xfff7cc })
+      );
+      headlight.rotation.z = Math.PI / 2;
+      headlight.position.set(noseSide * 5.3, 2.8, 0);
+      trainGroup.add(headlight);
+    }
+
+    for (let c = 1; c <= 3; c++) {
+      const cx = -c * 11.4 * trainDir;
+      const coach = new THREE.Mesh(new THREE.BoxGeometry(10.8, 3.25, 2.58), coachBlueMat);
+      coach.position.set(cx, 1.92, 0);
+      coach.castShadow = true;
+      trainGroup.add(coach);
+
+      const creamStripe = new THREE.Mesh(new THREE.BoxGeometry(10.9, 0.34, 2.64), coachStripeMat);
+      creamStripe.position.set(cx, 2.95, 0);
+      trainGroup.add(creamStripe);
+
+      for (let w = -3; w <= 3; w++) {
+        const win = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.82, 2.65), windowGlowMat);
+        win.position.set(cx + w * 1.38, 2.18, 0);
+        trainGroup.add(win);
+      }
+
+      const bogie = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.45, 2.1), darkMetalMat);
+      bogie.position.set(cx, 0.25, 0);
+      trainGroup.add(bogie);
+    }
+
+    group.add(trainGroup);
+    visual.trainGroup = trainGroup;
+  } else if (kind === 'road_accident') {
+    // Angled crashed auto-rickshaw + compact hatchback car with blinking amber hazard lights & cones!
+    const hazardLights: THREE.Mesh[] = [];
+    const autoGreen = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.48 });
+    const autoYellow = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 });
+    const carWhite = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.36, metalness: 0.2 });
+    const carBlue = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.42 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.6 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.9 });
+    const coneMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.45 });
+
+    // Crashed Auto-Rickshaw angled across left/center lanes
+    const autoGroup = new THREE.Group();
+    autoGroup.position.set(-1.55, 0, -11.9);
+    autoGroup.rotation.set(0.06, 0.65, -0.14);
+    const autoLower = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.82, 2.55), autoGreen);
+    autoLower.position.y = 0.62;
+    autoLower.castShadow = true;
+    const autoTop = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.85, 2.15), autoYellow);
+    autoTop.position.set(0, 1.42, -0.1);
+    autoTop.castShadow = true;
+    const autoWind = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.56, 0.12), glassMat);
+    autoWind.position.set(0, 1.38, 1.04);
+    autoGroup.add(autoLower, autoTop, autoWind);
+    for (const [hx, hz] of [[-0.58, 1.29], [0.58, 1.29]]) {
+      const hLight = new THREE.Mesh(
+        new THREE.SphereGeometry(0.14, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b })
+      );
+      hLight.position.set(hx, 0.72, hz);
+      autoGroup.add(hLight);
+      hazardLights.push(hLight);
+    }
+    group.add(autoGroup);
+
+    // Crashed Compact Car angled across center/right lanes
+    const carGroup = new THREE.Group();
+    carGroup.position.set(1.65, 0, -12.3);
+    carGroup.rotation.set(-0.04, -0.52, 0.06);
+    const carChassis = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.74, 3.65), carWhite);
+    carChassis.position.y = 0.58;
+    carChassis.castShadow = true;
+    const carCabin = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.64, 1.85), carBlue);
+    carCabin.position.set(0, 1.22, -0.2);
+    carCabin.castShadow = true;
+    const carGlass = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.45, 1.45), glassMat);
+    carGlass.position.set(0, 1.24, -0.18);
+    carGroup.add(carChassis, carCabin, carGlass);
+    for (const wx of [-0.94, 0.94]) {
+      for (const wz of [-1.1, 1.1]) {
+        const w = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12), tireMat);
+        w.rotation.z = Math.PI / 2;
+        w.position.set(wx, 0.32, wz);
+        carGroup.add(w);
+      }
+    }
+    for (const [hx, hz] of [[-0.72, 1.84], [0.72, 1.84]]) {
+      const hLight = new THREE.Mesh(
+        new THREE.SphereGeometry(0.16, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b })
+      );
+      hLight.position.set(hx, 0.66, hz);
+      carGroup.add(hLight);
+      hazardLights.push(hLight);
+    }
+    group.add(carGroup);
+
+    // Road cones & light hood steam puffs
+    for (const cx of [-2.8, -0.1, 2.9]) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.65, 10), coneMat);
+      cone.position.set(cx, 0.33, -10.45);
+      cone.rotation.z = cx * 0.06;
+      group.add(cone);
+    }
+    visual.hazardLights = hazardLights;
+  } else if (kind === 'elephant') {
+    // Majestic Assam Elephant blocking the road with festive woven cloth & animated swaying trunk!
+    const ele = new THREE.Group();
+    ele.position.set(0, 0, -12.1);
+
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.88 });
+    const darkSkinMat = new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.9 });
+    const ivoryMat = new THREE.MeshStandardMaterial({ color: 0xfef9e7, roughness: 0.35 });
+    const clothRed = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.72 });
+    const clothGold = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55 });
+
+    // Large barrel body spanning across center & side lanes
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.15, 2.25), skinMat);
+    torso.position.set(0.35, 2.1, 0);
+    torso.castShadow = true;
+    ele.add(torso);
+
+    // Festive Assamese red & gold saddle blanket draped over back
+    const blanket = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.35, 2.38), clothRed);
+    blanket.position.set(0.45, 2.55, 0);
+    ele.add(blanket);
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(2.36, 0.22, 2.42), clothGold);
+    trim.position.set(0.45, 1.98, 0);
+    ele.add(trim);
+
+    // 4 thick columnar legs
+    for (const lx of [-1.25, 1.85]) {
+      for (const lz of [-0.72, 0.72]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 1.55, 10), darkSkinMat);
+        leg.position.set(lx, 0.78, lz);
+        leg.castShadow = true;
+        ele.add(leg);
+      }
+    }
+
+    // Large rounded head facing toward left-front so runner sees trunk & tusks clearly
+    const head = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.55, 1.65), skinMat);
+    head.position.set(-2.25, 2.45, 0.25);
+    head.castShadow = true;
+    ele.add(head);
+
+    // Flapping elephant ears
+    const ears: THREE.Mesh[] = [];
+    for (const ez of [-0.95, 0.95]) {
+      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.35, 0.95), darkSkinMat);
+      ear.position.set(-1.7, 2.45, 0.25 + ez);
+      ele.add(ear);
+      ears.push(ear);
+    }
+    visual.elephantEars = ears;
+
+    // White curved ivory tusks
+    for (const tz of [-0.36, 0.36]) {
+      const tusk = new THREE.Mesh(new THREE.ConeGeometry(0.13, 1.15, 8), ivoryMat);
+      tusk.position.set(-2.95, 1.72, 0.4 + tz);
+      tusk.rotation.z = 1.15;
+      tusk.rotation.y = tz * 0.4;
+      ele.add(tusk);
+    }
+
+    // Articulated swaying trunk
+    const trunkGroup = new THREE.Group();
+    trunkGroup.position.set(-2.85, 2.1, 0.55);
+    const trunkUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.2, 1.25, 10), skinMat);
+    trunkUpper.position.set(-0.2, -0.55, 0.22);
+    trunkUpper.rotation.set(0.35, 0, -0.22);
+    const trunkTip = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.13, 0.95, 10), darkSkinMat);
+    trunkTip.position.set(-0.32, -1.45, 0.52);
+    trunkTip.rotation.set(0.65, 0, -0.1);
+    trunkGroup.add(trunkUpper, trunkTip);
+    ele.add(trunkGroup);
+    visual.elephantTrunk = trunkGroup;
+
+    // Tail
+    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.05, 1.1, 6), darkSkinMat);
+    tail.position.set(2.68, 1.65, 0);
+    tail.rotation.z = 0.28;
+    ele.add(tail);
+
+    group.add(ele);
+  } else if (kind === 'rhino') {
+    // Classic Assam Kaziranga One-Horned Indian Rhino standing solidly across the street!
+    const rhino = new THREE.Group();
+    rhino.position.set(0, 0, -12.1);
+
+    const armorMat = new THREE.MeshStandardMaterial({ color: 0x52525b, roughness: 0.85 });
+    const plateMat = new THREE.MeshStandardMaterial({ color: 0x3f3f46, roughness: 0.88 });
+    const hornMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.55 });
+
+    // Armored barrel torso + folded Kaziranga skin plates
+    const body = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.82, 1.95), armorMat);
+    body.position.set(0.3, 1.68, 0);
+    body.castShadow = true;
+    rhino.add(body);
+
+    const shoulderPlate = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.9, 2.1), plateMat);
+    shoulderPlate.position.set(-0.95, 1.72, 0);
+    const hipPlate = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.85, 2.08), plateMat);
+    hipPlate.position.set(1.45, 1.7, 0);
+    rhino.add(shoulderPlate, hipPlate);
+
+    // 4 sturdy rhino legs
+    for (const lx of [-1.2, 1.65]) {
+      for (const lz of [-0.65, 0.65]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 1.25, 8), plateMat);
+        leg.position.set(lx, 0.62, lz);
+        leg.castShadow = true;
+        rhino.add(leg);
+      }
+    }
+
+    // Articulated head with unmistakable single curved Kaziranga horn!
+    const rhinoHead = new THREE.Group();
+    rhinoHead.position.set(-1.9, 1.78, 0.22);
+    const skull = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.08, 1.18), armorMat);
+    skull.position.set(-0.55, 0, 0);
+    skull.castShadow = true;
+    const snout = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.78, 0.92), plateMat);
+    snout.position.set(-1.35, -0.1, 0);
+    const singleHorn = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.12, 10), hornMat);
+    singleHorn.position.set(-1.52, 0.65, 0);
+    singleHorn.rotation.z = 0.28;
+    rhinoHead.add(skull, snout, singleHorn);
+    for (const ez of [-0.42, 0.42]) {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.42, 6), plateMat);
+      ear.position.set(-0.15, 0.65, ez);
+      rhinoHead.add(ear);
+    }
+    rhino.add(rhinoHead);
+    visual.rhinoHead = rhinoHead;
+
+    group.add(rhino);
+  } else {
+    // Stubborn Indian Street Cows (3 cows resting & standing across all 3 lanes!)
+    const cowParts: THREE.Group[] = [];
+    const cowConfigs = [
+      { x: -2.25, z: -11.6, rotY: 0.42, lying: false, coat: 0xf5f5f4, spot: 0x78350f },
+      { x: 0.15, z: -12.15, rotY: -0.25, lying: true, coat: 0xe7d3b4, spot: 0x57534e },
+      { x: 2.35, z: -11.75, rotY: -0.58, lying: false, coat: 0xd6d3d1, spot: 0x292524 },
+    ];
+
+    for (const cfg of cowConfigs) {
+      const cow = new THREE.Group();
+      cow.position.set(cfg.x, 0, cfg.z);
+      cow.rotation.y = cfg.rotY;
+
+      const coatMat = new THREE.MeshStandardMaterial({ color: cfg.coat, roughness: 0.82 });
+      const spotMat = new THREE.MeshStandardMaterial({ color: cfg.spot, roughness: 0.85 });
+      const hornMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.5 });
+
+      const bodyY = cfg.lying ? 0.55 : 1.18;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.92, 1.02), coatMat);
+      body.position.set(0, bodyY, 0);
+      body.castShadow = true;
+      cow.add(body);
+
+      // Classic Zebu shoulder hump + spotted patch
+      const hump = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), coatMat);
+      hump.position.set(-0.48, bodyY + 0.52, 0);
+      const patch = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.55, 1.06), spotMat);
+      patch.position.set(0.28, bodyY + 0.08, 0);
+      cow.add(hump, patch);
+
+      if (!cfg.lying) {
+        for (const lx of [-0.72, 0.72]) {
+          for (const lz of [-0.34, 0.34]) {
+            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.82, 8), coatMat);
+            leg.position.set(lx, 0.41, lz);
+            cow.add(leg);
+          }
+        }
+      }
+
+      const headGroup = new THREE.Group();
+      headGroup.position.set(-1.12, bodyY + 0.25, 0);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.52, 0.54), coatMat);
+      head.position.set(-0.22, 0, 0);
+      headGroup.add(head);
+      for (const hz of [-0.22, 0.22]) {
+        const horn = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.38, 6), hornMat);
+        horn.position.set(-0.18, 0.34, hz);
+        horn.rotation.x = hz * 1.4;
+        headGroup.add(horn);
+      }
+      cow.add(headGroup);
+      cowParts.push(headGroup);
+
+      group.add(cow);
+    }
+    visual.cowParts = cowParts;
   }
 
-  group.add(trainGroup);
-
-  return {
-    group,
-    trainGroup,
-    redLightLeft,
-    redLightRight,
-    turnDir,
-  };
+  return visual;
 }

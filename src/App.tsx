@@ -4,13 +4,17 @@ import {
   ChaiTier,
   CharacterId,
   DifficultyId,
+  EndingSfxKind,
   GamePhase,
   GearId,
   RunStats,
   SaveData,
   ShopTab,
   SkinId,
+  StartPerkId,
+  WeatherId,
 } from './game/types';
+import { computeAmbientAudioProfile } from './game/ambientAudio';
 import {
   CHAI_TIER_PRICES,
   loadSaveData,
@@ -110,7 +114,7 @@ const INITIAL_STATS: RunStats = {
   maxTeaHits: MAX_TEA_HITS,
   refillCount: 0,
   elapsedSec: 0,
-  parTimeSec: 114,
+  parTimeSec: 180,
   speed: 18.2,
   speedMultiplier: 1,
   teaRushTimer: 0,
@@ -124,16 +128,23 @@ const INITIAL_STATS: RunStats = {
   abilityActiveTimer: 0,
   abilityActiveMax: 5.5,
   secondWindAvailable: false,
+  spillShieldAvailable: false,
+  rupeeSurgeTimer: 0,
+  turboHeadstartRemaining: 0,
   secondWindWindowTimer: 0,
   secondWindWindowMax: SECOND_WIND_WINDOW_SEC,
   secondWindCost: SECOND_WIND_COST,
   activeZoneKind: 'normal',
   turnPromptDir: null,
+  turnAvailability: null,
+  turnRoadblockKind: null,
   turnPromptUrgent: false,
   storedPowerUp: null,
   activePowerUpKind: null,
   lastPowerUpLabel: null,
   lastPowerUpAccent: null,
+  speedBlurIntensity: 0,
+  speedBlurKind: 'none',
   isNewBest: false,
   bossVerdict: null,
   playerMood: null,
@@ -141,6 +152,8 @@ const INITIAL_STATS: RunStats = {
   bossQuote: null,
   stageBonusCoins: 0,
   paidWithUdhaar: false,
+  udhaarPenaltySec: 0,
+  walkedBackEmptyHanded: false,
   bannerText: null,
   bannerSubtext: null,
   calloutText: null,
@@ -181,7 +194,34 @@ export default function App() {
       : shopOpen
         ? 'shop'
         : phase;
-  }, [phase, shopOpen, activeCutscene]);
+    document.body.dataset.weather = stats.weatherId;
+    document.body.dataset.scenery = stats.sceneryName;
+    document.body.dataset.zone = stats.activeZoneKind;
+    const ambientProfile = computeAmbientAudioProfile({
+      phase: activeCutscene ? 'paused' : phase,
+      weatherId: stats.weatherId,
+      difficulty: stats.difficulty,
+      sceneryName: stats.sceneryName,
+      activeZoneKind: stats.activeZoneKind,
+      leg: stats.leg,
+      speedRatio: 0.4,
+      customerProximity: stats.customerProximity,
+      customersPacified: stats.customersPacified,
+      timeSec: 0,
+    });
+    document.body.dataset.ambientSoundscape = ambientProfile.activeSoundscape;
+  }, [
+    phase,
+    shopOpen,
+    activeCutscene,
+    stats.weatherId,
+    stats.sceneryName,
+    stats.activeZoneKind,
+    stats.difficulty,
+    stats.leg,
+    stats.customerProximity,
+    stats.customersPacified,
+  ]);
 
   useEffect(() => {
     const mountEl = canvasMountRef.current;
@@ -193,6 +233,10 @@ export default function App() {
       onPhaseChange: (nextPhase) => {
         setPhase(nextPhase);
         if (nextPhase === 'stageclear' || nextPhase === 'caught') {
+          // If player walked back empty-handed from Udhaar hard-refusal, go straight to the Boss Verdict scolding card
+          if (nextPhase === 'stageclear' && latestStatsRef.current.walkedBackEmptyHanded) {
+            return;
+          }
           engine.setExternalVideoPlaying(true);
           const videoSrc = resolveEndingVideoSrc(nextPhase, latestStatsRef.current);
           setActiveCutscene({ mode: 'ending', src: videoSrc });
@@ -214,8 +258,19 @@ export default function App() {
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      engine.startRun(initialSave.difficulty, true);
+    const weatherParam = params.get('weather');
+    const validWeather: WeatherId | undefined =
+      weatherParam === 'clear' ||
+      weatherParam === 'monsoon' ||
+      weatherParam === 'summer_loo' ||
+      weatherParam === 'winter_fog'
+        ? weatherParam
+        : undefined;
+    if (params.get('teashop') === '1') {
+      const rupeeParam = Number(params.get('rupees') ?? '0');
+      engine.openTeaShopDirect(Number.isFinite(rupeeParam) ? rupeeParam : 0);
+    } else if (params.get('autostart') === '1') {
+      engine.startRun(initialSave.difficulty, true, validWeather);
     }
 
     return () => {
@@ -296,8 +351,24 @@ export default function App() {
     engineRef.current?.triggerAbility();
   }, []);
 
-  const handleActivateSecondWind = useCallback(() => {
-    engineRef.current?.activateSecondWindStartBoost();
+  const handleActivateStartPerk = useCallback((perk: StartPerkId) => {
+    engineRef.current?.activateStartPerk(perk);
+  }, []);
+
+  const handleSettleUdhaarRupees = useCallback(() => {
+    engineRef.current?.settleUdhaarTabWithRupees();
+  }, []);
+
+  const handleSettleUdhaarTechCoins = useCallback(() => {
+    engineRef.current?.settleUdhaarTabWithTechCoins();
+  }, []);
+
+  const handleWalkBackEmptyHanded = useCallback(() => {
+    engineRef.current?.walkBackEmptyHanded();
+  }, []);
+
+  const handlePlayEndingSfx = useCallback((kind: EndingSfxKind) => {
+    engineRef.current?.playEndingCardSfx(kind);
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -338,10 +409,36 @@ export default function App() {
   const showHud =
     !activeCutscene && (phase === 'playing' || phase === 'intro' || phase === 'uturn');
 
+  // Silent background preloader for the next expected MP4 cutscene to eliminate black-screen lag
+  const nextPreloadSrc =
+    phase === 'title'
+      ? VIDEO_PATHS.intro
+      : phase === 'playing' && stats.leg === 'to_teashop'
+        ? VIDEO_PATHS.teaArrive
+        : phase === 'teashop'
+          ? VIDEO_PATHS.teaLeave
+          : phase === 'playing' && stats.leg === 'to_pc_solution'
+            ? resolveEndingVideoSrc('stageclear', stats)
+            : null;
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#1b1410]">
       {/* Isolated WebGL Canvas Container — never re-mounted on React state changes */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
+
+      {/* Silent background preloader for the next expected cutscene */}
+      {!activeCutscene && nextPreloadSrc && (
+        <video
+          key={nextPreloadSrc}
+          src={nextPreloadSrc}
+          preload="auto"
+          muted
+          playsInline
+          aria-hidden="true"
+          data-preloader="true"
+          className="hidden"
+        />
+      )}
 
       {phase === 'title' && !shopOpen && !activeCutscene && (
         <TitleOverlay
@@ -362,7 +459,7 @@ export default function App() {
           onPause={handleTogglePause}
           onToggleMute={handleToggleMute}
           onTriggerAbility={handleTriggerAbility}
-          onActivateSecondWind={handleActivateSecondWind}
+          onActivateStartPerk={handleActivateStartPerk}
           onDismissHints={handleDismissHints}
         />
       )}
@@ -370,8 +467,12 @@ export default function App() {
       {phase === 'teashop' && !activeCutscene && (
         <TeaShopModal
           stats={stats}
+          save={save}
           onSelectTier={handleSelectChaiTier}
           onCoinDashLoop={handleCoinDashLoop}
+          onSettleUdhaarRupees={handleSettleUdhaarRupees}
+          onSettleUdhaarTechCoins={handleSettleUdhaarTechCoins}
+          onWalkBackEmptyHanded={handleWalkBackEmptyHanded}
         />
       )}
 
@@ -388,6 +489,7 @@ export default function App() {
             onRetry={handleRetry}
             onOpenShop={() => handleOpenShopAt('gear')}
             onReturnTitle={handleReturnTitle}
+            onPlayEndingSfx={handlePlayEndingSfx}
           />
         )}
 

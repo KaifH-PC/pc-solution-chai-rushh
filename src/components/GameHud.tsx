@@ -15,7 +15,16 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { CHARACTERS, GamePhase, PowerUpKind, RunStats, SaveData } from '../game/types';
+import {
+  CHARACTERS,
+  GamePhase,
+  PowerUpKind,
+  RoadblockKind,
+  RunStats,
+  SaveData,
+  StartPerkId,
+} from '../game/types';
+import { getLegStartPerk, START_PERK_COSTS } from '../game/progression';
 import {
   PortraitAvatar,
   RupeeCoinIcon,
@@ -23,6 +32,7 @@ import {
   SteamingTeaCupIcon,
   TechCoinIcon,
 } from './GameIcons';
+import { SpeedLinesOverlay } from './SpeedLinesOverlay';
 
 interface GameHudProps {
   phase: GamePhase;
@@ -31,9 +41,17 @@ interface GameHudProps {
   onPause: () => void;
   onToggleMute: () => void;
   onTriggerAbility: () => void;
-  onActivateSecondWind: () => void;
+  onActivateStartPerk: (perk: StartPerkId) => void;
   onDismissHints: () => void;
 }
+
+const ROADBLOCK_LABELS: Record<RoadblockKind, string> = {
+  train_crossing: 'TRAIN CROSSING AHEAD',
+  road_accident: 'ROAD ACCIDENT AHEAD',
+  elephant: 'ASSAM ELEPHANT AHEAD',
+  rhino: 'KAZIRANGA RHINO AHEAD',
+  cows: 'STUBBORN COWS AHEAD',
+};
 
 const POWERUP_META: Record<
   PowerUpKind,
@@ -69,7 +87,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onPause,
   onToggleMute,
   onTriggerAbility,
-  onActivateSecondWind,
+  onActivateStartPerk,
   onDismissHints,
 }) => {
   const [hintsVisible, setHintsVisible] = useState(!save.hasSeenControlsHint);
@@ -152,15 +170,34 @@ export const GameHud: React.FC<GameHudProps> = ({
   const abilityActive = stats.abilityActiveTimer > 0 && activeKind !== null;
   const showLanePowerUpButton = phase === 'playing' && (Boolean(storedKind) || abilityActive);
 
-  // Temple Run-style limited-time 4-second Second Wind Kadak start boost window
-  const showSecondWindWindow =
-    phase === 'playing' && stats.secondWindWindowTimer > 0 && !stats.secondWindAvailable;
-  const canAffordSecondWind = save.coins >= stats.secondWindCost;
-  const secondWindRatio = Math.max(
+  // Only show shield icon on top-left HUD when a shield is genuinely active
+  const hasActiveShield =
+    stats.shields > 0 ||
+    (activeKind === 'chai_board' && stats.abilityActiveTimer > 0) ||
+    stats.spillShieldAvailable;
+
+  // Compact Leg-Specific Quick-Time Start Perk (first 4 seconds of Leg 1 or Leg 2)
+  // Completely hidden if unaffordable, expired, or already activated.
+  const activeLegPerk: StartPerkId = getLegStartPerk(stats.leg);
+  const legPerkCost = START_PERK_COSTS[activeLegPerk];
+  const canAffordLegPerk = save.coins >= legPerkCost;
+  const legPerkAlreadyActive =
+    activeLegPerk === 'rupee_surge'
+      ? stats.rupeeSurgeTimer > 0
+      : stats.spillShieldAvailable;
+  const showQuickTimePerkButton =
+    phase === 'playing' &&
+    stats.secondWindWindowTimer > 0 &&
+    canAffordLegPerk &&
+    !legPerkAlreadyActive;
+
+  const startPerkRatio = Math.max(
     0,
     Math.min(1, stats.secondWindWindowTimer / Math.max(0.1, stats.secondWindWindowMax))
   );
-  const timerRingOffset = TIMER_RING_CIRCUMFERENCE * (1 - secondWindRatio);
+  const timerRingOffset = TIMER_RING_CIRCUMFERENCE * (1 - startPerkRatio);
+  const activeTurnAvail = stats.turnAvailability;
+  const hasTurnPrompt = activeTurnAvail !== null || stats.turnPromptDir !== null;
 
   const renderPowerIcon = (kind: PowerUpKind | null) => {
     if (kind === 'chai_board') return <Shield className="w-4 h-4 shrink-0" />;
@@ -170,7 +207,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-2.5 sm:p-4">
+    <>
+      {phase === 'playing' && (
+        <SpeedLinesOverlay
+          intensity={stats.speedBlurIntensity}
+          kind={stats.speedBlurKind}
+        />
+      )}
+      <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-2.5 sm:p-4">
       {/* TOP GROUP: Compact 3-zone HUD + Mobile strip docked together at top */}
       <div className="w-full max-w-6xl mx-auto">
         <div className="flex items-start justify-between gap-2 w-full">
@@ -197,18 +241,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-1 mt-0.5">
-                {stats.maxShields > 0 ? (
-                  Array.from({ length: stats.maxShields }).map((_, idx) => (
-                    <ShieldWardIcon
-                      key={idx}
-                      active={idx < stats.shields}
-                      className="w-3.5 h-3.5"
-                    />
-                  ))
-                ) : (
-                  <ShieldWardIcon active={false} className="w-3.5 h-3.5 opacity-60" />
+                {hasActiveShield && (
+                  <ShieldWardIcon active={true} className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span className="text-[11px] text-amber-200/85 ml-0.5 truncate max-w-[145px]">
+                <span className="text-[11px] text-amber-200/85 truncate max-w-[145px]">
                   {stats.difficultyLabel}
                   {stats.weatherId !== 'clear'
                     ? ` · ${stats.weatherLabel}`
@@ -377,9 +413,9 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* 90-DEGREE RAILWAY CROSSING TURN PROMPT */}
-      {phase === 'playing' && stats.turnPromptDir !== null && (
-        <div className="fixed top-[25%] left-1/2 -translate-x-1/2 pointer-events-none z-30 px-3 max-w-[94vw]">
+      {/* 90-DEGREE ASSAM ROADBLOCK TURN PROMPT (Left Only / Right Only / Both T-Junction) */}
+      {phase === 'playing' && hasTurnPrompt && (
+        <div className="fixed top-[24%] left-1/2 -translate-x-1/2 pointer-events-none z-30 px-3 max-w-[94vw]">
           <div
             className={`flex items-center gap-2.5 rounded-2xl border-2 px-4 py-2.5 shadow-2xl ${
               stats.turnPromptUrgent
@@ -387,18 +423,34 @@ export const GameHud: React.FC<GameHudProps> = ({
                 : 'bg-[#19100b]/94 border-amber-400'
             }`}
           >
-            {stats.turnPromptDir === -1 && (
+            {(activeTurnAvail === 'left' ||
+              activeTurnAvail === 'both' ||
+              stats.turnPromptDir === -1) && (
               <ArrowLeft className="w-6 h-6 text-yellow-300 shrink-0" />
             )}
             <div className="text-center leading-tight">
               <div className="font-display font-extrabold text-base sm:text-xl text-yellow-300 tracking-wide whitespace-nowrap">
-                {stats.turnPromptDir === -1 ? 'TURN LEFT NOW!' : 'TURN RIGHT NOW!'}
+                {activeTurnAvail === 'both'
+                  ? 'TURN LEFT OR RIGHT!'
+                  : activeTurnAvail === 'left' || stats.turnPromptDir === -1
+                    ? 'TURN LEFT NOW!'
+                    : 'TURN RIGHT NOW!'}
               </div>
               <div className="text-[10px] sm:text-xs font-bold text-amber-100/90 whitespace-nowrap">
-                Railway Gate Ahead · Swipe {stats.turnPromptDir === -1 ? 'Left' : 'Right'}
+                {stats.turnRoadblockKind
+                  ? ROADBLOCK_LABELS[stats.turnRoadblockKind]
+                  : 'ASSAM ROADBLOCK AHEAD'}{' '}
+                ·{' '}
+                {activeTurnAvail === 'both'
+                  ? 'Swipe Either Side'
+                  : activeTurnAvail === 'left' || stats.turnPromptDir === -1
+                    ? 'Swipe Left'
+                    : 'Swipe Right'}
               </div>
             </div>
-            {stats.turnPromptDir === 1 && (
+            {(activeTurnAvail === 'right' ||
+              activeTurnAvail === 'both' ||
+              stats.turnPromptDir === 1) && (
               <ArrowRight className="w-6 h-6 text-yellow-300 shrink-0" />
             )}
           </div>
@@ -407,7 +459,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* SPECIAL INDIAN STREET ZONE CHIP (Pothole Lane-Closure / Tight Gali) */}
       {phase === 'playing' &&
-        stats.turnPromptDir === null &&
+        !hasTurnPrompt &&
         (stats.activeZoneKind === 'pothole_lane' || stats.activeZoneKind === 'tight_gali') && (
           <div className="fixed top-[17%] sm:top-[16%] left-1/2 -translate-x-1/2 pointer-events-none z-20 px-3">
             <div
@@ -428,7 +480,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
 
       {/* RANDOM INDIAN WEATHER FORECAST TOAST */}
-      {stats.weatherToastText && phase === 'playing' && stats.turnPromptDir === null && (
+      {stats.weatherToastText && phase === 'playing' && !hasTurnPrompt && (
         <div
           key={stats.weatherToastText}
           className="fixed top-[14%] sm:top-[15%] left-1/2 -translate-x-1/2 pointer-events-none z-20 px-3 max-w-[92vw]"
@@ -448,7 +500,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {/* TRANSIENT BANNER & HINGLISH COMIC SPEECH BUBBLE */}
-      {stats.bannerText && stats.turnPromptDir === null && (
+      {stats.bannerText && !hasTurnPrompt && (
         <div className="fixed top-[22%] left-1/2 -translate-x-1/2 text-center pointer-events-none px-4 max-w-lg">
           <div className="font-display font-extrabold text-xl sm:text-3xl text-amber-300 hud-stroke leading-tight">
             {stats.bannerText}
@@ -461,7 +513,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {stats.calloutText && !stats.bannerText && stats.turnPromptDir === null && (
+      {stats.calloutText && !stats.bannerText && !hasTurnPrompt && (
         <div
           key={stats.calloutText}
           className="comic-callout fixed top-[23%] left-1/2 pointer-events-none px-3 max-w-[92vw]"
@@ -480,69 +532,77 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* TEMPLE RUN-STYLE LIMITED-TIME START BOOST: ☕ SECOND WIND KADAK (First 4s of run) */}
-      {showSecondWindWindow && (
-        <div className="fixed bottom-24 right-3 sm:right-6 z-30 pointer-events-auto">
+      {/* COMPACT CIRCULAR LEG-SPECIFIC QUICK-TIME PERK (Right edge above thumb zone, first 4s only when affordable) */}
+      {showQuickTimePerkButton && (
+        <div className="fixed right-3 sm:right-5 top-[58%] -translate-y-1/2 z-30 pointer-events-auto flex flex-col items-center gap-1">
           <button
             type="button"
-            data-second-wind="true"
-            disabled={!canAffordSecondWind}
-            onClick={onActivateSecondWind}
-            className={`group flex items-center gap-2.5 rounded-2xl border-2 px-3 py-2 shadow-2xl transition-all ${
-              canAffordSecondWind
-                ? 'bg-[#0b2333]/95 hover:bg-[#103247] border-cyan-300 text-cyan-50 cursor-pointer active:scale-95 animate-pulse'
-                : 'bg-[#18120e]/85 border-white/20 text-amber-100/45 cursor-not-allowed'
+            data-perk={activeLegPerk}
+            data-quick-perk="true"
+            aria-label={
+              activeLegPerk === 'rupee_surge'
+                ? `Activate 2x Rupee Surge for ${legPerkCost} Tech Coins`
+                : `Activate Spill-Proof Shield for ${legPerkCost} Tech Coins`
+            }
+            onClick={() => onActivateStartPerk(activeLegPerk)}
+            className={`relative w-[68px] h-[68px] rounded-full flex items-center justify-center shadow-2xl transition-transform active:scale-92 cursor-pointer border-2 ${
+              activeLegPerk === 'rupee_surge'
+                ? 'bg-[#2a1804]/95 border-amber-300/90 hover:bg-[#3a2206]'
+                : 'bg-[#082233]/95 border-cyan-300/90 hover:bg-[#0d3047]'
             }`}
           >
-            {/* Circular Shrinking SVG Timer Ring */}
-            <div className="relative w-12 h-12 flex items-center justify-center shrink-0">
-              <svg className="w-12 h-12 -rotate-90" viewBox="0 0 52 52" aria-hidden="true">
-                <circle
-                  cx="26"
-                  cy="26"
-                  r={TIMER_RING_RADIUS}
-                  fill="none"
-                  stroke="rgba(255,255,255,0.16)"
-                  strokeWidth="4"
-                />
-                <circle
-                  cx="26"
-                  cy="26"
-                  r={TIMER_RING_RADIUS}
-                  fill="none"
-                  stroke={canAffordSecondWind ? '#38bdf8' : '#94a3b8'}
-                  strokeWidth="4"
-                  strokeLinecap="round"
-                  strokeDasharray={TIMER_RING_CIRCUMFERENCE}
-                  strokeDashoffset={timerRingOffset}
-                />
-              </svg>
-              <Coffee className="absolute w-5 h-5 text-amber-300" />
-            </div>
-
-            <div className="text-left leading-tight pr-1">
-              <div className="font-display font-extrabold text-xs sm:text-sm text-amber-200 whitespace-nowrap">
-                ☕ Second Wind Kadak
-              </div>
-              <div className="text-[10px] text-cyan-200/90 font-semibold whitespace-nowrap">
-                1x Auto-Escape · [Q]
-              </div>
-              <div className="flex items-center gap-1 mt-0.5">
-                <TechCoinIcon className="w-3.5 h-3.5" />
-                <span className="font-mono-num text-[11px] font-extrabold text-cyan-300">
-                  {stats.secondWindCost} Tech
-                </span>
-                <span className="font-mono-num text-[10px] text-amber-200/80 ml-1">
-                  {stats.secondWindWindowTimer.toFixed(1)}s
+            <svg
+              className="absolute inset-0 w-full h-full -rotate-90"
+              viewBox="0 0 52 52"
+              aria-hidden="true"
+            >
+              <circle
+                cx="26"
+                cy="26"
+                r={TIMER_RING_RADIUS}
+                fill="none"
+                stroke="rgba(255,255,255,0.16)"
+                strokeWidth="3.5"
+              />
+              <circle
+                cx="26"
+                cy="26"
+                r={TIMER_RING_RADIUS}
+                fill="none"
+                stroke={activeLegPerk === 'rupee_surge' ? '#fde047' : '#38bdf8'}
+                strokeWidth="3.5"
+                strokeLinecap="round"
+                strokeDasharray={TIMER_RING_CIRCUMFERENCE}
+                strokeDashoffset={timerRingOffset}
+              />
+            </svg>
+            {activeLegPerk === 'rupee_surge' ? (
+              <div className="relative flex flex-col items-center leading-none">
+                <span className="font-display font-black text-base text-yellow-300">2x ₹</span>
+                <span className="text-[9px] font-bold uppercase tracking-wide text-amber-200/90 mt-0.5">
+                  15s
                 </span>
               </div>
-            </div>
+            ) : (
+              <div className="relative flex flex-col items-center leading-none">
+                <Shield className="w-5 h-5 text-cyan-300" />
+                <span className="text-[9px] font-bold uppercase tracking-wide text-cyan-100 mt-0.5">
+                  Chai
+                </span>
+              </div>
+            )}
           </button>
+          <div className="flex items-center gap-1 rounded-full bg-[#140d09]/92 border border-amber-300/35 px-2 py-0.5 shadow-lg">
+            <TechCoinIcon className="w-3 h-3 shrink-0" />
+            <span className="font-mono-num text-[10px] font-extrabold text-amber-100">
+              {legPerkCost}
+            </span>
+          </div>
         </div>
       )}
 
       {/* FIRST-RUN ANIMATED VISUAL CONTROL HINTS (non-intrusive, remembered in localStorage) */}
-      {hintsVisible && phase === 'playing' && !showSecondWindWindow && (
+      {hintsVisible && phase === 'playing' && (
         <div className="hint-float fixed bottom-20 left-1/2 -translate-x-1/2 pointer-events-none z-20 max-w-[94vw]">
           <div className="flex items-center gap-2 sm:gap-3 rounded-xl bg-[#140d09]/88 border border-amber-400/40 px-3 py-2 text-[11px] sm:text-xs font-bold text-amber-100 shadow-xl">
             <span className="flex items-center gap-1 whitespace-nowrap">
@@ -581,13 +641,22 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* BOTTOM ROW: Chaser Proximity Indicator + Armed Second Wind + Stored Lane Power-Up Button */}
+      {/* BOTTOM ROW: Chaser Proximity Indicator + Active Turbo / Spill-Proof Shield + Stored Lane Power-Up Button */}
       <div className="flex items-end justify-between gap-2 w-full max-w-6xl mx-auto pb-1">
         <div className="flex flex-col gap-1 min-w-0">
-          {phase === 'playing' && stats.secondWindAvailable && (
+          {phase === 'playing' && stats.rupeeSurgeTimer > 0 && (
+            <div className="flex items-center gap-1.5 rounded-lg bg-amber-950/95 border border-yellow-400 px-2.5 py-1 text-[11px] font-extrabold text-yellow-200 w-fit">
+              <RupeeCoinIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-mono-num whitespace-nowrap">
+                2X RUPEE SURGE · {stats.rupeeSurgeTimer.toFixed(1)}s
+              </span>
+            </div>
+          )}
+
+          {phase === 'playing' && (stats.spillShieldAvailable || stats.secondWindAvailable) && (
             <div className="flex items-center gap-1.5 rounded-lg bg-[#0b2333]/92 border border-cyan-400/70 px-2.5 py-1 text-[11px] font-bold text-cyan-200 w-fit">
               <Coffee className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <span className="whitespace-nowrap">Second Wind Armed</span>
+              <span className="whitespace-nowrap">Spill-Proof Shield Armed</span>
             </div>
           )}
 
@@ -676,5 +745,6 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
       </div>
     </div>
+    </>
   );
 };
