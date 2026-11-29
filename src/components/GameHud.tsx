@@ -1,6 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowDown, ArrowLeftRight, ArrowUp, Flame, Magnet, Pause, Shield, Volume2, VolumeX, Zap } from 'lucide-react';
-import { ABILITIES, CHARACTERS, GamePhase, PowerUpKind, RunStats, SaveData } from '../game/types';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowLeft,
+  ArrowLeftRight,
+  ArrowRight,
+  ArrowUp,
+  Coffee,
+  Flame,
+  Magnet,
+  Pause,
+  Shield,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
+import { CHARACTERS, GamePhase, PowerUpKind, RunStats, SaveData } from '../game/types';
 import {
   PortraitAvatar,
   RupeeCoinIcon,
@@ -16,6 +31,7 @@ interface GameHudProps {
   onPause: () => void;
   onToggleMute: () => void;
   onTriggerAbility: () => void;
+  onActivateSecondWind: () => void;
   onDismissHints: () => void;
 }
 
@@ -43,6 +59,9 @@ const POWERUP_META: Record<
   },
 };
 
+const TIMER_RING_RADIUS = 22;
+const TIMER_RING_CIRCUMFERENCE = 2 * Math.PI * TIMER_RING_RADIUS;
+
 export const GameHud: React.FC<GameHudProps> = ({
   phase,
   stats,
@@ -50,6 +69,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onPause,
   onToggleMute,
   onTriggerAbility,
+  onActivateSecondWind,
   onDismissHints,
 }) => {
   const [hintsVisible, setHintsVisible] = useState(!save.hasSeenControlsHint);
@@ -106,8 +126,6 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   const runnerProfile =
     CHARACTERS.find((c) => c.id === save.selectedCharacter) ?? CHARACTERS[0];
-  const ability =
-    ABILITIES.find((a) => a.id === save.equippedAbility) ?? ABILITIES[0];
 
   const isReturnLeg = stats.leg === 'to_pc_solution';
   const chaiMoneyReady = stats.chaiMoneyReady;
@@ -131,10 +149,18 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   const storedKind = stats.storedPowerUp;
   const activeKind = stats.activePowerUpKind;
-  const abilityActive = stats.abilityActiveTimer > 0;
-  const abilityReady =
-    Boolean(storedKind) ||
-    (!ability.isPassive && stats.abilityCooldown <= 0 && !abilityActive);
+  const abilityActive = stats.abilityActiveTimer > 0 && activeKind !== null;
+  const showLanePowerUpButton = phase === 'playing' && (Boolean(storedKind) || abilityActive);
+
+  // Temple Run-style limited-time 4-second Second Wind Kadak start boost window
+  const showSecondWindWindow =
+    phase === 'playing' && stats.secondWindWindowTimer > 0 && !stats.secondWindAvailable;
+  const canAffordSecondWind = save.coins >= stats.secondWindCost;
+  const secondWindRatio = Math.max(
+    0,
+    Math.min(1, stats.secondWindWindowTimer / Math.max(0.1, stats.secondWindWindowMax))
+  );
+  const timerRingOffset = TIMER_RING_CIRCUMFERENCE * (1 - secondWindRatio);
 
   const renderPowerIcon = (kind: PowerUpKind | null) => {
     if (kind === 'chai_board') return <Shield className="w-4 h-4 shrink-0" />;
@@ -351,8 +377,58 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
+      {/* 90-DEGREE RAILWAY CROSSING TURN PROMPT */}
+      {phase === 'playing' && stats.turnPromptDir !== null && (
+        <div className="fixed top-[25%] left-1/2 -translate-x-1/2 pointer-events-none z-30 px-3 max-w-[94vw]">
+          <div
+            className={`flex items-center gap-2.5 rounded-2xl border-2 px-4 py-2.5 shadow-2xl ${
+              stats.turnPromptUrgent
+                ? 'bg-rose-950/95 border-yellow-300 animate-pulse'
+                : 'bg-[#19100b]/94 border-amber-400'
+            }`}
+          >
+            {stats.turnPromptDir === -1 && (
+              <ArrowLeft className="w-6 h-6 text-yellow-300 shrink-0" />
+            )}
+            <div className="text-center leading-tight">
+              <div className="font-display font-extrabold text-base sm:text-xl text-yellow-300 tracking-wide whitespace-nowrap">
+                {stats.turnPromptDir === -1 ? 'TURN LEFT NOW!' : 'TURN RIGHT NOW!'}
+              </div>
+              <div className="text-[10px] sm:text-xs font-bold text-amber-100/90 whitespace-nowrap">
+                Railway Gate Ahead · Swipe {stats.turnPromptDir === -1 ? 'Left' : 'Right'}
+              </div>
+            </div>
+            {stats.turnPromptDir === 1 && (
+              <ArrowRight className="w-6 h-6 text-yellow-300 shrink-0" />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SPECIAL INDIAN STREET ZONE CHIP (Pothole Lane-Closure / Tight Gali) */}
+      {phase === 'playing' &&
+        stats.turnPromptDir === null &&
+        (stats.activeZoneKind === 'pothole_lane' || stats.activeZoneKind === 'tight_gali') && (
+          <div className="fixed top-[17%] sm:top-[16%] left-1/2 -translate-x-1/2 pointer-events-none z-20 px-3">
+            <div
+              className={`flex items-center gap-1.5 rounded-xl border-2 px-3 py-1 shadow-xl ${
+                stats.activeZoneKind === 'pothole_lane'
+                  ? 'bg-orange-950/92 border-orange-400 text-orange-200'
+                  : 'bg-amber-950/92 border-amber-400 text-amber-200'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-display font-extrabold text-xs tracking-wide whitespace-nowrap">
+                {stats.activeZoneKind === 'pothole_lane'
+                  ? 'POTHOLE LANE CLOSED · MERGE!'
+                  : 'TIGHT GALI · STAY CLEAR!'}
+              </span>
+            </div>
+          </div>
+        )}
+
       {/* RANDOM INDIAN WEATHER FORECAST TOAST */}
-      {stats.weatherToastText && phase === 'playing' && (
+      {stats.weatherToastText && phase === 'playing' && stats.turnPromptDir === null && (
         <div
           key={stats.weatherToastText}
           className="fixed top-[14%] sm:top-[15%] left-1/2 -translate-x-1/2 pointer-events-none z-20 px-3 max-w-[92vw]"
@@ -372,7 +448,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {/* TRANSIENT BANNER & HINGLISH COMIC SPEECH BUBBLE */}
-      {stats.bannerText && (
+      {stats.bannerText && stats.turnPromptDir === null && (
         <div className="fixed top-[22%] left-1/2 -translate-x-1/2 text-center pointer-events-none px-4 max-w-lg">
           <div className="font-display font-extrabold text-xl sm:text-3xl text-amber-300 hud-stroke leading-tight">
             {stats.bannerText}
@@ -385,7 +461,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {stats.calloutText && !stats.bannerText && (
+      {stats.calloutText && !stats.bannerText && stats.turnPromptDir === null && (
         <div
           key={stats.calloutText}
           className="comic-callout fixed top-[23%] left-1/2 pointer-events-none px-3 max-w-[92vw]"
@@ -404,13 +480,74 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
+      {/* TEMPLE RUN-STYLE LIMITED-TIME START BOOST: ☕ SECOND WIND KADAK (First 4s of run) */}
+      {showSecondWindWindow && (
+        <div className="fixed bottom-24 right-3 sm:right-6 z-30 pointer-events-auto">
+          <button
+            type="button"
+            data-second-wind="true"
+            disabled={!canAffordSecondWind}
+            onClick={onActivateSecondWind}
+            className={`group flex items-center gap-2.5 rounded-2xl border-2 px-3 py-2 shadow-2xl transition-all ${
+              canAffordSecondWind
+                ? 'bg-[#0b2333]/95 hover:bg-[#103247] border-cyan-300 text-cyan-50 cursor-pointer active:scale-95 animate-pulse'
+                : 'bg-[#18120e]/85 border-white/20 text-amber-100/45 cursor-not-allowed'
+            }`}
+          >
+            {/* Circular Shrinking SVG Timer Ring */}
+            <div className="relative w-12 h-12 flex items-center justify-center shrink-0">
+              <svg className="w-12 h-12 -rotate-90" viewBox="0 0 52 52" aria-hidden="true">
+                <circle
+                  cx="26"
+                  cy="26"
+                  r={TIMER_RING_RADIUS}
+                  fill="none"
+                  stroke="rgba(255,255,255,0.16)"
+                  strokeWidth="4"
+                />
+                <circle
+                  cx="26"
+                  cy="26"
+                  r={TIMER_RING_RADIUS}
+                  fill="none"
+                  stroke={canAffordSecondWind ? '#38bdf8' : '#94a3b8'}
+                  strokeWidth="4"
+                  strokeLinecap="round"
+                  strokeDasharray={TIMER_RING_CIRCUMFERENCE}
+                  strokeDashoffset={timerRingOffset}
+                />
+              </svg>
+              <Coffee className="absolute w-5 h-5 text-amber-300" />
+            </div>
+
+            <div className="text-left leading-tight pr-1">
+              <div className="font-display font-extrabold text-xs sm:text-sm text-amber-200 whitespace-nowrap">
+                ☕ Second Wind Kadak
+              </div>
+              <div className="text-[10px] text-cyan-200/90 font-semibold whitespace-nowrap">
+                1x Auto-Escape · [Q]
+              </div>
+              <div className="flex items-center gap-1 mt-0.5">
+                <TechCoinIcon className="w-3.5 h-3.5" />
+                <span className="font-mono-num text-[11px] font-extrabold text-cyan-300">
+                  {stats.secondWindCost} Tech
+                </span>
+                <span className="font-mono-num text-[10px] text-amber-200/80 ml-1">
+                  {stats.secondWindWindowTimer.toFixed(1)}s
+                </span>
+              </div>
+            </div>
+          </button>
+        </div>
+      )}
+
       {/* FIRST-RUN ANIMATED VISUAL CONTROL HINTS (non-intrusive, remembered in localStorage) */}
-      {hintsVisible && phase === 'playing' && (
+      {hintsVisible && phase === 'playing' && !showSecondWindWindow && (
         <div className="hint-float fixed bottom-20 left-1/2 -translate-x-1/2 pointer-events-none z-20 max-w-[94vw]">
           <div className="flex items-center gap-2 sm:gap-3 rounded-xl bg-[#140d09]/88 border border-amber-400/40 px-3 py-2 text-[11px] sm:text-xs font-bold text-amber-100 shadow-xl">
             <span className="flex items-center gap-1 whitespace-nowrap">
               <ArrowLeftRight className="w-3.5 h-3.5 text-amber-300" />
-              Dodge
+              Dodge / Turn
             </span>
             <span className="text-amber-300/35">·</span>
             <span className="flex items-center gap-1 whitespace-nowrap">
@@ -421,11 +558,6 @@ export const GameHud: React.FC<GameHudProps> = ({
             <span className="flex items-center gap-1 whitespace-nowrap">
               <ArrowDown className="w-3.5 h-3.5 text-sky-300" />
               Roll
-            </span>
-            <span className="text-amber-300/35">·</span>
-            <span className="flex items-center gap-1 whitespace-nowrap">
-              <Zap className="w-3.5 h-3.5 text-orange-300" />
-              Tap Power-Up
             </span>
           </div>
         </div>
@@ -449,9 +581,16 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* BOTTOM ROW: Status Warnings + Rear-View Chaser Proximity Indicator + Stored Power-Up Button */}
+      {/* BOTTOM ROW: Chaser Proximity Indicator + Armed Second Wind + Stored Lane Power-Up Button */}
       <div className="flex items-end justify-between gap-2 w-full max-w-6xl mx-auto pb-1">
         <div className="flex flex-col gap-1 min-w-0">
+          {phase === 'playing' && stats.secondWindAvailable && (
+            <div className="flex items-center gap-1.5 rounded-lg bg-[#0b2333]/92 border border-cyan-400/70 px-2.5 py-1 text-[11px] font-bold text-cyan-200 w-fit">
+              <Coffee className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="whitespace-nowrap">Second Wind Armed</span>
+            </div>
+          )}
+
           {phase === 'playing' && !stats.customersPacified && (
             <div
               className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 shadow-lg transition-colors ${
@@ -462,7 +601,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                     : 'bg-[#18100b]/84 border-amber-300/30'
               }`}
             >
-              <div className="flex items-center gap-1 text-sm sm:text-base leading-none" aria-hidden="true">
+              <div
+                className="flex items-center gap-1 text-sm sm:text-base leading-none"
+                aria-hidden="true"
+              >
                 <span>💻</span>
                 <span>🖨️</span>
                 <span>💢</span>
@@ -488,7 +630,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                           ? 'bg-amber-400'
                           : 'bg-emerald-400'
                     }`}
-                    style={{ width: `${Math.round(Math.min(1, Math.max(0.14, stats.customerProximity)) * 100)}%` }}
+                    style={{
+                      width: `${Math.round(Math.min(1, Math.max(0.14, stats.customerProximity)) * 100)}%`,
+                    }}
                   />
                 </div>
               </div>
@@ -502,19 +646,15 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </div>
 
-        {phase === 'playing' && (Boolean(storedKind) || !ability.isPassive) && (
+        {showLanePowerUpButton && (
           <button
             type="button"
             onClick={onTriggerAbility}
-            disabled={!abilityReady}
-            className={`pointer-events-auto flex items-center gap-2 px-4 py-3 rounded-xl font-bold text-sm border-2 transition-all cursor-pointer shadow-xl shrink-0 ${
+            disabled={!storedKind}
+            className={`pointer-events-auto flex items-center gap-2 px-4 py-3 rounded-xl font-bold text-sm border-2 transition-all shadow-xl shrink-0 ${
               storedKind
-                ? `${POWERUP_META[storedKind].bgClass} ${POWERUP_META[storedKind].borderClass} active:scale-95`
-                : abilityActive
-                  ? 'bg-emerald-500 text-[#072115] border-emerald-200'
-                  : abilityReady
-                    ? 'bg-[#21150e]/92 hover:bg-[#322116] text-amber-100 border-amber-400/70 active:scale-95'
-                    : 'bg-[#17100c]/80 text-amber-100/45 border-white/15 cursor-not-allowed'
+                ? `${POWERUP_META[storedKind].bgClass} ${POWERUP_META[storedKind].borderClass} active:scale-95 cursor-pointer`
+                : 'bg-emerald-500 text-[#072115] border-emerald-200 cursor-default'
             }`}
           >
             {renderPowerIcon(storedKind ?? activeKind)}
@@ -524,16 +664,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                   ? POWERUP_META[storedKind].name
                   : activeKind
                     ? POWERUP_META[activeKind].name
-                    : ability.name.split(' ')[0]}
+                    : 'Power-Up'}
               </div>
               <div className="font-mono-num text-[10px] opacity-90">
                 {storedKind
                   ? 'Tap / [E] · Stored'
-                  : abilityActive
-                    ? `${stats.abilityActiveTimer.toFixed(1)}s`
-                    : abilityReady
-                      ? 'Ready · [E] / 2x'
-                      : `${Math.ceil(stats.abilityCooldown)}s`}
+                  : `${stats.abilityActiveTimer.toFixed(1)}s`}
               </div>
             </div>
           </button>

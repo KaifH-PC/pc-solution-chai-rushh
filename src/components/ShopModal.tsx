@@ -1,41 +1,44 @@
-import React, { useState } from 'react';
-import { Check, Lock, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Lock, X } from 'lucide-react';
 import {
-  ABILITIES,
-  AbilityId,
   CHARACTERS,
   CharacterId,
   GEARS,
   GearId,
   SaveData,
+  ShopTab,
   SKINS,
   SkinId,
 } from '../game/types';
 import { getGearUpgradeCost } from '../game/progression';
 import { PortraitAvatar, TechCoinIcon } from './GameIcons';
 
-type ShopTab = 'runners' | 'skins' | 'gear' | 'abilities';
-
 interface ShopModalProps {
   open: boolean;
+  initialTab?: ShopTab;
   save: SaveData;
   onClose: () => void;
   onSelectCharacter: (id: CharacterId) => void;
   onBuyOrEquipSkin: (id: SkinId) => void;
   onUpgradeGear: (id: GearId) => void;
-  onBuyOrEquipAbility: (id: AbilityId) => void;
 }
 
 export const ShopModal: React.FC<ShopModalProps> = ({
   open,
+  initialTab = 'gear',
   save,
   onClose,
   onSelectCharacter,
   onBuyOrEquipSkin,
   onUpgradeGear,
-  onBuyOrEquipAbility,
 }) => {
-  const [tab, setTab] = useState<ShopTab>('gear');
+  const [tab, setTab] = useState<ShopTab>(initialTab);
+
+  useEffect(() => {
+    if (open && initialTab) {
+      setTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   if (!open) return null;
 
@@ -70,13 +73,12 @@ export const ShopModal: React.FC<ShopModalProps> = ({
           </div>
         </div>
 
-        {/* Segmented Tabs */}
+        {/* Segmented Tabs — strictly Gear Upgrades, Skins, Runners (no Abilities tab) */}
         <div className="flex items-center gap-1.5 px-5 py-3 bg-[#130c09] border-b border-white/10 overflow-x-auto">
           {(
             [
               ['gear', 'Gear Upgrades'],
               ['skins', 'Skins'],
-              ['abilities', 'Abilities'],
               ['runners', 'Runners'],
             ] as [ShopTab, string][]
           ).map(([id, label]) => (
@@ -255,66 +257,6 @@ export const ShopModal: React.FC<ShopModalProps> = ({
               })}
             </div>
           )}
-
-          {tab === 'abilities' &&
-            ABILITIES.map((ability) => {
-              const unlocked = save.unlockedAbilities.includes(ability.id);
-              const equipped = save.equippedAbility === ability.id;
-              const canAfford = save.coins >= ability.cost;
-              return (
-                <div
-                  key={ability.id}
-                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl p-4 border ${
-                    equipped
-                      ? 'bg-[#261a12] border-amber-400/70'
-                      : 'bg-[#1f1510] border-white/10'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <Sparkles
-                        className="w-4 h-4 shrink-0"
-                        style={{ color: ability.accentHex }}
-                      />
-                      <span className="font-bold text-base text-white">{ability.name}</span>
-                    </div>
-                    <div className="text-[11px] font-semibold text-amber-300/85 mt-0.5">
-                      {ability.roleLabel}
-                    </div>
-                    <p className="text-xs text-amber-100/75 mt-1">{ability.shortDesc}</p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!unlocked && !canAfford}
-                    onClick={() => onBuyOrEquipAbility(ability.id)}
-                    className={`flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 ${
-                      equipped
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 cursor-default'
-                        : unlocked
-                          ? 'bg-amber-500 hover:bg-amber-400 text-[#1b1109] cursor-pointer'
-                          : canAfford
-                            ? 'bg-emerald-500 hover:bg-emerald-400 text-[#081d12] cursor-pointer'
-                            : 'bg-white/5 text-amber-100/40 border border-white/10 cursor-not-allowed'
-                    }`}
-                  >
-                    {equipped ? (
-                      <>
-                        <Check className="w-4 h-4" />
-                        <span>Equipped</span>
-                      </>
-                    ) : unlocked ? (
-                      <span>Equip</span>
-                    ) : (
-                      <>
-                        {!canAfford && <Lock className="w-3.5 h-3.5" />}
-                        <TechCoinIcon className="w-4 h-4" />
-                        <span className="font-mono-num">{ability.cost}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              );
-            })}
         </div>
       </div>
     </div>

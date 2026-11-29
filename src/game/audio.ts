@@ -1018,4 +1018,38 @@ export class GameAudio {
     this.playTone(540, 810, 0.1, 'triangle', 0.18);
     this.playTone(810, 1140, 0.15, 'sine', 0.2, 0.075);
   }
+
+  /** Metallic Indian railway level-crossing warning bell clang-clang */
+  public playRailwayBell(): void {
+    if (!this.ctx || !this.sfxGain || this.isSilenced()) return;
+    for (const delay of [0, 0.24]) {
+      this.playTone(1180, 1140, 0.22, 'triangle', 0.16, delay);
+      this.playTone(1775, 1740, 0.19, 'sine', 0.11, delay);
+      this.playTone(2360, 2320, 0.12, 'sine', 0.07, delay + 0.01);
+    }
+  }
+
+  /** Express train clatter & rushing wind swoosh across the crossing */
+  public playTrainRumble(): void {
+    if (!this.ctx || !this.sfxGain || this.isSilenced()) return;
+    this.playAirWhoosh(480, 160, 0.42, 0.22);
+    this.playTone(110, 72, 0.36, 'sawtooth', 0.09, 0);
+    this.playTone(135, 88, 0.22, 'triangle', 0.1, 0.16);
+  }
+
+  /** Crisp 90-degree street corner turn whoosh + rewarding chime */
+  public playTurnWhoosh(): void {
+    if (!this.ctx || !this.sfxGain || this.isSilenced()) return;
+    this.playAirWhoosh(520, 1520, 0.22, 0.24);
+    this.playTone(440, 880, 0.16, 'triangle', 0.18, 0.02);
+    this.playTone(880, 1320, 0.16, 'sine', 0.15, 0.09);
+  }
+
+  /** Wet muddy splash + stumble thud when stepping into a sunken pothole lane-closure */
+  public playPotholeSplash(): void {
+    if (!this.ctx || !this.sfxGain || this.isSilenced()) return;
+    this.playAirWhoosh(1650, 280, 0.28, 0.28);
+    this.playTone(210, 74, 0.22, 'triangle', 0.24, 0);
+    this.playTone(940, 320, 0.16, 'sine', 0.12, 0.04);
+  }
 }

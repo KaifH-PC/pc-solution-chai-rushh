@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
-  ABILITIES,
   BOSS_PROFILE,
   CHARACTERS,
   ChaiTier,
@@ -11,6 +10,7 @@ import {
   ObstacleKind,
   PlayerMood,
   PowerUpKind,
+  RoadZoneKind,
   RunLeg,
   RunStats,
   SaveData,
@@ -20,6 +20,9 @@ import {
 import {
   CHAI_TIER_PRICES,
   checkObstacleHit,
+  checkPotholeLaneHazard,
+  checkRailwayTurnInput,
+  checkTightGaliCollision,
   computeGearStats,
   computeRunnerSpeed,
   createLaneClearanceTracker,
@@ -35,10 +38,15 @@ import {
   LANE_X,
   LaneClearanceTracker,
   MAX_TEA_HITS,
+  purchaseSecondWindStartBoost,
+  resolveSegmentZone,
   resolveStreetHit,
   resolveTeaTasteTier,
   resolveTeaTierPurchase,
   rollRandomWeather,
+  SECOND_WIND_COST,
+  SECOND_WIND_WINDOW_SEC,
+  SegmentZoneMeta,
 } from './progression';
 import {
   createAsphaltRoadTextures,
@@ -53,15 +61,13 @@ import {
   createSoftContactShadowTexture,
   createTeaShopSignTexture,
   createTechCoinTexture,
+  createTurnSignTexture,
   loadPortraitCutoutTexture,
 } from './textures';
 import {
   animateBossRig,
   animateNeedyCustomerPack,
   animateRunnerRig,
-  attachMixamoToBossRig,
-  attachMixamoToCustomerPack,
-  attachMixamoToRunnerRig,
   BossRig,
   createBossRig,
   createNeedyCustomerPack,
@@ -72,20 +78,23 @@ import {
   RunnerAnimMode,
   RunnerRig,
 } from './characterMesh';
-import { loadMixamoAssets, MixamoAssetsBundle } from './mixamoAssets';
 import {
   BazaarTexturePack,
   createAsphaltShaderMaterial,
   createGoldenSkyDome,
   createObstacleMesh,
   createPCSolutionLandmark,
+  createPotholeLaneClosureMesh,
   createPowerUpMesh,
+  createRailwayCrossingMesh,
   createRupeeCoinMesh,
   createSteamingTeaCupMesh,
   createStreetSegment,
   createTeaShopLandmark,
   createTechCoinMesh,
+  createTightGaliOverlay,
   createWeatherEffectsRig,
+  RailwayCrossingVisual,
   SEGMENT_LENGTH,
   setAsphaltWetness,
   updateSkyDomeTheme,
@@ -127,6 +136,12 @@ interface ActivePickup {
 interface SegmentRecord {
   group: THREE.Group;
   index: number;
+  zone: SegmentZoneMeta;
+  railwayVisual?: RailwayCrossingVisual;
+  railwayBellPlayed?: boolean;
+  railwayTurnCompleted?: boolean;
+  railwayCrashed?: boolean;
+  zoneAnnounced?: boolean;
   obstacles: ActiveObstacle[];
   pickups: ActivePickup[];
 }
@@ -247,13 +262,19 @@ export class TempleRunEngine {
   private shields = 0;
   private maxShields = 0;
   private secondWindAvailable = false;
+  private secondWindWindowTimer = 0;
+
+  // Special Indian street zone & 90° railway turn state
+  private activeZoneKind: RoadZoneKind = 'normal';
+  private turnPromptDir: -1 | 1 | null = null;
+  private turnPromptUrgent = false;
+  private turnVisualYaw = 0;
 
   // Needy Customer chase proximity
   private customerProximity = 0.25;
   private stumbleWarningTimer = 0;
   private runnerStumbleAnimTimer = 0;
   private invulnerableTimer = 0;
-  private mixamoAssets: MixamoAssetsBundle | null = null;
 
   // Ability & Collectible 3D Lane Power-Up state
   private abilityCooldown = 0;
@@ -443,6 +464,8 @@ export class TempleRunEngine {
       rupee5Map: createRupeeCoinTexture(aniso, 5),
       rupee10Map: createRupeeCoinTexture(aniso, 10),
       techCoinMap: createTechCoinTexture(aniso),
+      turnLeftSign: createTurnSignTexture(aniso, -1),
+      turnRightSign: createTurnSignTexture(aniso, 1),
     };
 
     for (const profile of CHARACTERS) {
@@ -470,7 +493,7 @@ export class TempleRunEngine {
     this.pcSolution = createPCSolutionLandmark(this.textures, this.asphaltMaterial);
     this.scene.add(this.pcSolution.group);
 
-    this.teaShop = createTeaShopLandmark(this.textures.teaShopSign, this.textures.khataBookMap);
+    this.teaShop = createTeaShopLandmark(this.textures, this.asphaltMaterial);
     this.teaShop.group.visible = false;
     this.scene.add(this.teaShop.group);
 
@@ -491,16 +514,6 @@ export class TempleRunEngine {
     this.rebuildRunnerMesh();
     this.resetWorldSegments();
     this.positionTitleShowcase();
-
-    // Asynchronously upgrade Runner, Boss, and Chasing Customers to rigged Mixamo GLB models
-    // while keeping procedural rigs seamlessly active until ready (or as silent fallback on error)
-    loadMixamoAssets().then((assets) => {
-      if (this.disposed || !assets) return;
-      this.mixamoAssets = assets;
-      attachMixamoToRunnerRig(this.runner, assets);
-      attachMixamoToBossRig(this.bossRig, assets);
-      attachMixamoToCustomerPack(this.customerPack, assets);
-    });
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -550,7 +563,6 @@ export class TempleRunEngine {
     const prevPos = this.runner ? this.runner.root.position.clone() : new THREE.Vector3(0, 0, 0);
     const prevRotY = this.runner ? this.runner.root.rotation.y : 0;
     if (this.runner) {
-      this.runner.mixamo?.dispose();
       this.scene.remove(this.runner.root);
     }
     const profile =
@@ -558,9 +570,6 @@ export class TempleRunEngine {
     const skin = SKINS.find((s) => s.id === this.save.equippedSkin) ?? SKINS[0];
     const faceTex = this.faceTextures.get(profile.id)!;
     this.runner = createRunnerRig(profile, skin, faceTex, this.textures.contactShadowMap);
-    if (this.mixamoAssets) {
-      attachMixamoToRunnerRig(this.runner, this.mixamoAssets);
-    }
     this.runner.root.position.copy(prevPos);
     this.runner.root.rotation.y = prevRotY;
     this.scene.add(this.runner.root);
@@ -581,7 +590,13 @@ export class TempleRunEngine {
     const trailingGroup = createStreetSegment(0, this.textures, this.asphaltMaterial);
     trailingGroup.position.z = SEGMENT_LENGTH;
     this.worldGroup.add(trailingGroup);
-    this.segments.push({ group: trailingGroup, index: -1, obstacles: [], pickups: [] });
+    this.segments.push({
+      group: trailingGroup,
+      index: -1,
+      zone: { kind: 'normal' },
+      obstacles: [],
+      pickups: [],
+    });
 
     for (let i = 0; i < 8; i++) {
       this.spawnNextSegment(-i * SEGMENT_LENGTH);
@@ -596,13 +611,30 @@ export class TempleRunEngine {
     const diffCfg = getDifficultyConfig(this.difficulty);
     const activeTarget = this.customLegTarget ?? diffCfg.legDistance;
     const spawnedDist = this.legDistance + Math.max(0, -zPos);
-    const nearLandmark = this.phase === 'playing' && spawnedDist >= activeTarget - 44;
+    const nearLandmark = this.phase === 'playing' && spawnedDist >= activeTarget - 54;
     const atLandmarkDoor = this.phase === 'playing' && spawnedDist >= activeTarget - 18;
+
+    const zone = resolveSegmentZone(index, nearLandmark || this.phase === 'title');
+    let railwayVisual: RailwayCrossingVisual | undefined;
+
+    if (zone.kind === 'pothole_lane' && zone.potholeLane !== undefined) {
+      segGroup.add(createPotholeLaneClosureMesh(zone.potholeLane, zone.potholePart ?? 0));
+    } else if (zone.kind === 'tight_gali' && zone.galiAllowedLanes) {
+      segGroup.add(createTightGaliOverlay(zone.galiAllowedLanes, this.textures));
+    } else if (zone.kind === 'railway_turn' && zone.turnDirection) {
+      railwayVisual = createRailwayCrossingMesh(
+        zone.turnDirection,
+        this.textures,
+        this.asphaltMaterial
+      );
+      segGroup.add(railwayVisual.group);
+    }
 
     const pattern = generateSegmentPattern(index, this.streetPhase, Math.random, {
       leg: this.leg,
       difficulty: this.difficulty,
       laneTracker: this.laneTracker,
+      zone,
     });
     const obstacles: ActiveObstacle[] = [];
     const pickups: ActivePickup[] = [];
@@ -662,7 +694,7 @@ export class TempleRunEngine {
     }
 
     this.worldGroup.add(segGroup);
-    this.segments.push({ group: segGroup, index, obstacles, pickups });
+    this.segments.push({ group: segGroup, index, zone, railwayVisual, obstacles, pickups });
   }
 
   private positionTitleShowcase(): void {
@@ -793,8 +825,6 @@ export class TempleRunEngine {
     }
     this.streetPhase = getDifficultyPhaseNumber(this.difficulty);
     const gear = computeGearStats(this.save.gearLevels);
-    const abilityDef =
-      ABILITIES.find((a) => a.id === this.save.equippedAbility) ?? ABILITIES[0];
 
     // Roll unpredictable Indian weather for every new run!
     const rolledWeather = rollRandomWeather();
@@ -828,11 +858,16 @@ export class TempleRunEngine {
     this.teaRushMax = gear.teaRushDuration;
     this.shields = gear.startingShields;
     this.maxShields = gear.startingShields;
-    this.secondWindAvailable = this.save.equippedAbility === 'second_wind';
+    this.secondWindAvailable = false;
+    this.secondWindWindowTimer = SECOND_WIND_WINDOW_SEC;
+    this.activeZoneKind = 'normal';
+    this.turnPromptDir = null;
+    this.turnPromptUrgent = false;
+    this.turnVisualYaw = 0;
     this.abilityCooldown = 0;
-    this.abilityMaxCooldown = abilityDef.cooldownSec;
+    this.abilityMaxCooldown = 0;
     this.abilityActiveTimer = 0;
-    this.abilityActiveMax = abilityDef.durationSec;
+    this.abilityActiveMax = 6;
     this.storedPowerUp = null;
     this.activePowerUpKind = null;
     this.lastPowerUpLabel = null;
@@ -899,11 +934,12 @@ export class TempleRunEngine {
     this.currentFov = this.getResponsiveFov(58, 80);
     this.camera.fov = this.currentFov;
     this.camera.updateProjectionMatrix();
+    this.secondWindWindowTimer = SECOND_WIND_WINDOW_SEC;
     this.setPhase('playing');
     const diffCfg = getDifficultyConfig(this.difficulty);
     this.showBanner(
       `${diffCfg.label} · ${diffCfg.sceneryName}`,
-      'Safe lanes drop ₹1/₹2 · Risk jumps & traffic for ₹5/₹10!'
+      'Watch for Pothole Closures, Tight Galis & Railway Turns!'
     );
     this.emitHud();
   }
@@ -1129,65 +1165,68 @@ export class TempleRunEngine {
   }
 
   /**
-   * Activates a stored lane power-up first (tap-to-use without consuming Shop cooldown),
-   * or falls back to the equipped Outfitter Shop active ability.
+   * Temple Run-style limited-time start boost: during the first 4 seconds of a run,
+   * tapping Second Wind Kadak arms 1x auto-escape protection for 25 PC Tech Coins.
+   */
+  public activateSecondWindStartBoost(): boolean {
+    if (
+      this.phase !== 'playing' ||
+      this.waitingForMidRunCutscene ||
+      this.secondWindAvailable ||
+      this.secondWindWindowTimer <= 0
+    ) {
+      return false;
+    }
+    this.audio.unlock();
+    const check = purchaseSecondWindStartBoost(this.save);
+    if (!check.purchased) {
+      this.showCallout(`NEED ${SECOND_WIND_COST} TECH COINS!`, '#f97316');
+      this.audio.playComicAlert(false);
+      this.emitHud();
+      return false;
+    }
+    this.callbacks.onSaveUpdate((prev) => purchaseSecondWindStartBoost(prev).next);
+    this.secondWindAvailable = true;
+    this.secondWindWindowTimer = 0;
+    this.audio.playPowerUpActivate();
+    this.haptics.shieldOrNearMiss();
+    this.spawnBurst(this.playerX, this.playerY + 1.25, 0, 0x38bdf8, 22);
+    this.showCallout('SECOND WIND KADAK ARMED!', '#38bdf8');
+    this.emitHud();
+    return true;
+  }
+
+  /**
+   * Activates a collected 3D lane power-up (Chai-Board, Coin Magnet, or Kadak Speed Boost).
+   * Active power-ups come strictly from in-run lane pickups.
    */
   public triggerAbility(): void {
     if (this.phase !== 'playing' || this.waitingForMidRunCutscene) return;
+    if (!this.storedPowerUp) return;
+
     const gear = computeGearStats(this.save.gearLevels);
-
-    // 1. Prioritize stored 3D lane Power-Up!
-    if (this.storedPowerUp) {
-      const kind = this.storedPowerUp;
-      this.storedPowerUp = null;
-      this.activePowerUpKind = kind;
-      this.audio.unlock();
-      this.audio.playPowerUpActivate();
-
-      if (kind === 'chai_board') {
-        this.abilityActiveTimer = 5.5;
-        this.abilityActiveMax = 5.5;
-        this.spawnBurst(this.playerX, this.playerY + 1.1, 0, 0x34d399, 18);
-        this.showCallout('CHAI-BOARD (1-HIT SHIELD)!', '#34d399');
-      } else if (kind === 'coin_magnet') {
-        const dur = 7.5 + gear.activeMagnetDurationBonus;
-        this.abilityActiveTimer = dur;
-        this.abilityActiveMax = dur;
-        this.spawnBurst(this.playerX, this.playerY + 1.1, 0, 0xf5c851, 18);
-        this.showCallout('COIN MAGNET ACTIVE!', '#f5c851');
-      } else if (kind === 'kadak_boost') {
-        this.abilityActiveTimer = 4.2;
-        this.abilityActiveMax = 4.2;
-        this.spawnBurst(this.playerX, this.playerY + 1.1, 0, 0xfb923c, 20);
-        this.showCallout('KADAK SPEED BOOST!', '#fb923c');
-      }
-      this.emitHud();
-      return;
-    }
-
-    // 2. Otherwise trigger equipped Shop ability
-    const def = ABILITIES.find((a) => a.id === this.save.equippedAbility);
-    if (!def || def.isPassive) return;
-    if (this.abilityCooldown > 0 || this.abilityActiveTimer > 0) return;
-
+    const kind = this.storedPowerUp;
+    this.storedPowerUp = null;
+    this.activePowerUpKind = kind;
     this.audio.unlock();
-    this.activePowerUpKind = null;
-    const duration =
-      def.id === 'coin_magnet'
-        ? def.durationSec + gear.activeMagnetDurationBonus
-        : def.durationSec;
-    this.abilityActiveTimer = duration;
-    this.abilityActiveMax = duration;
-    this.abilityCooldown = def.cooldownSec;
-    this.audio.playAbility();
-    this.spawnBurst(this.playerX, this.playerY + 1.1, 0, def.accentHex, 16);
+    this.audio.playPowerUpActivate();
 
-    if (def.id === 'tea_shield') {
+    if (kind === 'chai_board') {
+      this.abilityActiveTimer = 5.5;
+      this.abilityActiveMax = 5.5;
+      this.spawnBurst(this.playerX, this.playerY + 1.1, 0, 0x34d399, 18);
       this.showCallout('CHAI-BOARD (1-HIT SHIELD)!', '#34d399');
-    } else if (def.id === 'coin_magnet') {
-      this.showCallout('3-LANE COIN MAGNET!', '#f5c851');
-    } else if (def.id === 'chai_dash') {
-      this.showCallout('MASALA TURBO!!', '#fb923c');
+    } else if (kind === 'coin_magnet') {
+      const dur = 7.5 + gear.activeMagnetDurationBonus;
+      this.abilityActiveTimer = dur;
+      this.abilityActiveMax = dur;
+      this.spawnBurst(this.playerX, this.playerY + 1.1, 0, 0xf5c851, 18);
+      this.showCallout('COIN MAGNET ACTIVE!', '#f5c851');
+    } else if (kind === 'kadak_boost') {
+      this.abilityActiveTimer = 4.2;
+      this.abilityActiveMax = 4.2;
+      this.spawnBurst(this.playerX, this.playerY + 1.1, 0, 0xfb923c, 20);
+      this.showCallout('KADAK SPEED BOOST!', '#fb923c');
     }
     this.emitHud();
   }
@@ -1273,6 +1312,43 @@ export class TempleRunEngine {
 
   private moveLane(delta: -1 | 1): void {
     if (this.phase !== 'playing') return;
+
+    // Check if player is inside an active 90-degree Indian Railway Crossing turn window!
+    for (const seg of this.segments) {
+      if (
+        seg.zone.kind === 'railway_turn' &&
+        seg.zone.turnDirection &&
+        !seg.railwayTurnCompleted &&
+        !seg.railwayCrashed
+      ) {
+        const barrierWorldZ = seg.group.position.z - 11.6;
+        const inTurnZone = barrierWorldZ >= -20.0 && barrierWorldZ <= 1.2;
+        if (inTurnZone) {
+          const turnRes = checkRailwayTurnInput(true, seg.zone.turnDirection, delta);
+          if (turnRes === 'turn_success') {
+            seg.railwayTurnCompleted = true;
+            this.turnPromptDir = null;
+            this.turnPromptUrgent = false;
+            this.turnVisualYaw = -delta * (Math.PI * 0.48);
+            if (seg.railwayVisual) seg.railwayVisual.group.visible = false;
+            this.currentLane = 1;
+            this.laneLean = -delta * 0.85;
+            this.score += Math.round(250 * this.speedMultiplier);
+            this.invulnerableTimer = Math.max(this.invulnerableTimer, 0.55);
+            this.audio.playTurnWhoosh();
+            this.haptics.shieldOrNearMiss();
+            this.spawnBurst(this.playerX, this.playerY + 1.25, 0, 0xfacc15, 18);
+            this.showCallout(
+              delta < 0 ? '90° LEFT TURN! +250' : '90° RIGHT TURN! +250',
+              '#facc15'
+            );
+            this.emitHud();
+            return;
+          }
+        }
+      }
+    }
+
     const next = Math.max(0, Math.min(2, this.currentLane + delta));
     if (next !== this.currentLane) {
       this.currentLane = next;
@@ -1316,27 +1392,15 @@ export class TempleRunEngine {
   }
 
   private isHoverboardActive(): boolean {
-    if (this.abilityActiveTimer <= 0) return false;
-    return (
-      this.activePowerUpKind === 'chai_board' ||
-      (this.activePowerUpKind === null && this.save.equippedAbility === 'tea_shield')
-    );
+    return this.abilityActiveTimer > 0 && this.activePowerUpKind === 'chai_board';
   }
 
   private isTurboDashActive(): boolean {
-    if (this.abilityActiveTimer <= 0) return false;
-    return (
-      this.activePowerUpKind === 'kadak_boost' ||
-      (this.activePowerUpKind === null && this.save.equippedAbility === 'chai_dash')
-    );
+    return this.abilityActiveTimer > 0 && this.activePowerUpKind === 'kadak_boost';
   }
 
   private isMagnetActive(): boolean {
-    if (this.abilityActiveTimer <= 0) return false;
-    return (
-      this.activePowerUpKind === 'coin_magnet' ||
-      (this.activePowerUpKind === null && this.save.equippedAbility === 'coin_magnet')
-    );
+    return this.abilityActiveTimer > 0 && this.activePowerUpKind === 'coin_magnet';
   }
 
   private spawnBurst(x: number, y: number, z: number, colorHex: string | number, count = 14): void {
@@ -1634,7 +1698,7 @@ export class TempleRunEngine {
       stainLevel: 0,
       hoverboardActive: false,
     });
-    animateBossRig(this.bossRig, 'idle', this.runAnimTime, dt);
+    animateBossRig(this.bossRig, 'idle', this.runAnimTime);
 
     const sway = Math.sin(this.runAnimTime * 0.52) * 0.36;
     const titleCam = this.computeTitleCameraTarget(sway);
@@ -1655,7 +1719,7 @@ export class TempleRunEngine {
         stainLevel: 0,
         hoverboardActive: false,
       });
-      animateBossRig(this.bossRig, 'idle', this.runAnimTime, dt);
+      animateBossRig(this.bossRig, 'idle', this.runAnimTime);
       animateNeedyCustomerPack(this.customerPack, {
         mode: 'chase',
         t: this.runAnimTime,
@@ -1831,6 +1895,10 @@ export class TempleRunEngine {
     const diffCfg = getDifficultyConfig(this.difficulty);
 
     this.elapsedSec += dt;
+    if (this.secondWindWindowTimer > 0) {
+      this.secondWindWindowTimer = Math.max(0, this.secondWindWindowTimer - dt);
+    }
+    this.turnVisualYaw = THREE.MathUtils.damp(this.turnVisualYaw, 0, 7.5, dt);
     if (this.teaRushTimer > 0) this.teaRushTimer = Math.max(0, this.teaRushTimer - dt);
     if (this.abilityCooldown > 0) this.abilityCooldown = Math.max(0, this.abilityCooldown - dt);
     if (this.abilityActiveTimer > 0) {
@@ -1927,7 +1995,7 @@ export class TempleRunEngine {
         this.bossRig.root.visible = true;
         this.bossRig.root.position.set(1.25, 0, -(remainingDist + 0.8));
         this.bossRig.root.rotation.y = -0.2;
-        animateBossRig(this.bossRig, 'idle', this.runAnimTime, dt);
+        animateBossRig(this.bossRig, 'idle', this.runAnimTime);
       }
     } else {
       this.teaShop.group.visible = false;
@@ -2023,10 +2091,117 @@ export class TempleRunEngine {
     // Only Masala Turbo Dash & short post-hit i-frames are invincible; Chai-Board absorbs 1 hit then shatters!
     const isInvincible = this.isTurboDashActive() || this.invulnerableTimer > 0;
 
-    // Advance segments first so world-Z positions are coherent for cross-segment braking checks
+    // Advance segments first so world-Z positions are coherent for cross-segment braking & zone checks
     for (const seg of this.segments) {
       seg.group.position.z += dz;
     }
+
+    // Special Indian street zones: Pothole Lane-Closures, Tight Galis & 90° Railway Crossings
+    let currentActiveZone: RoadZoneKind = 'normal';
+    let nextTurnDir: -1 | 1 | null = null;
+    let nextTurnUrgent = false;
+
+    for (const seg of this.segments) {
+      const segZ = seg.group.position.z;
+
+      if (!seg.zoneAnnounced && segZ > -24 && segZ < 2) {
+        if (seg.zone.kind === 'pothole_lane' && seg.zone.potholePart === 0) {
+          seg.zoneAnnounced = true;
+          this.showCallout('POTHOLE LANE CLOSED! MERGE!', '#f97316');
+        } else if (seg.zone.kind === 'tight_gali' && seg.zone.galiPart === 0) {
+          seg.zoneAnnounced = true;
+          this.showCallout('TIGHT GALI AHEAD!', '#fbbf24');
+        }
+      }
+
+      if (seg.zone.kind === 'railway_turn' && seg.railwayVisual && !seg.railwayTurnCompleted) {
+        const barrierWorldZ = segZ - 11.6;
+        if (barrierWorldZ > -54 && barrierWorldZ < 14) {
+          const blink = Math.floor(this.runAnimTime * 5.5) % 2 === 0;
+          const leftMat = seg.railwayVisual.redLightLeft.material as THREE.MeshBasicMaterial;
+          const rightMat = seg.railwayVisual.redLightRight.material as THREE.MeshBasicMaterial;
+          leftMat.color.setHex(blink ? 0xff1e1e : 0x3b0707);
+          rightMat.color.setHex(blink ? 0x3b0707 : 0xff1e1e);
+
+          const dir = seg.railwayVisual.turnDir;
+          seg.railwayVisual.trainGroup.position.x += dir * 24 * dt;
+          if (dir > 0 && seg.railwayVisual.trainGroup.position.x > 42) {
+            seg.railwayVisual.trainGroup.position.x = -38;
+          } else if (dir < 0 && seg.railwayVisual.trainGroup.position.x < -42) {
+            seg.railwayVisual.trainGroup.position.x = 38;
+          }
+
+          if (!seg.railwayBellPlayed && barrierWorldZ > -38) {
+            seg.railwayBellPlayed = true;
+            this.audio.playRailwayBell();
+            this.audio.playTrainRumble();
+          }
+        }
+
+        if (barrierWorldZ >= -21 && barrierWorldZ <= 1.0) {
+          nextTurnDir = seg.zone.turnDirection ?? -1;
+          nextTurnUrgent = barrierWorldZ >= -13.0;
+        }
+
+        if (barrierWorldZ >= -0.75 && barrierWorldZ <= 1.35 && !seg.railwayCrashed) {
+          seg.railwayCrashed = true;
+          this.turnPromptDir = null;
+          this.turnPromptUrgent = false;
+          this.handleZoneHazardHit(
+            'CRASHED INTO RAILWAY GATE!',
+            'compact_car',
+            isInvincible,
+            hoverActive
+          );
+          if (this.phase !== 'playing' || this.waitingForMidRunCutscene) return;
+        }
+      }
+
+      // Active segment currently underneath the runner (z = 0 lies inside [segZ - SEGMENT_LENGTH, segZ])
+      if (segZ >= 0 && segZ < SEGMENT_LENGTH) {
+        currentActiveZone = seg.zone.kind;
+
+        if (
+          seg.zone.kind === 'pothole_lane' &&
+          seg.zone.potholeLane !== undefined &&
+          !isInvincible &&
+          checkPotholeLaneHazard(seg.zone.potholeLane, this.playerX, this.playerY)
+        ) {
+          const safeLane =
+            seg.zone.potholeLane === 1 ? (this.playerX < 0 ? 0 : 2) : 1;
+          this.currentLane = safeLane;
+          this.audio.playPotholeSplash();
+          this.spawnBurst(this.playerX, 0.35, 0, 0x7c5c38, 16);
+          this.spawnBurst(this.playerX, 0.45, 0, 0x93c5fd, 12);
+          this.handleZoneHazardHit(
+            'POTHOLE WIPEOUT!',
+            'cat6_cables',
+            isInvincible,
+            hoverActive
+          );
+          if (this.phase !== 'playing' || this.waitingForMidRunCutscene) return;
+        }
+
+        if (seg.zone.kind === 'tight_gali' && seg.zone.galiAllowedLanes && !isInvincible) {
+          const gali = checkTightGaliCollision(seg.zone.galiAllowedLanes, this.playerX);
+          if (gali.hit) {
+            this.currentLane = gali.pushLane;
+            this.spawnBurst(this.playerX, 1.0, 0, 0xfbbf24, 12);
+            this.handleZoneHazardHit(
+              'TIGHT GALI SCRAPE!',
+              'printer_boxes',
+              isInvincible,
+              hoverActive
+            );
+            if (this.phase !== 'playing' || this.waitingForMidRunCutscene) return;
+          }
+        }
+      }
+    }
+
+    this.activeZoneKind = currentActiveZone;
+    this.turnPromptDir = nextTurnDir;
+    this.turnPromptUrgent = nextTurnUrgent;
 
     // Build flat obstacle list for zero-clipping forward-lane braking & chaser knockback checks
     const laneObstacles: Array<{ seg: SegmentRecord; obs: ActiveObstacle; worldZ: number }> = [];
@@ -2268,13 +2443,100 @@ export class TempleRunEngine {
     );
     const chaseY = this.getGameplayChaseY();
     const chaseZ = this.getGameplayChaseZ();
+    const sinY = Math.sin(this.turnVisualYaw);
+    const cosY = Math.cos(this.turnVisualYaw);
     _vec3A.set(
-      this.playerX * 0.62 + shakeX + windSwayX,
+      this.playerX * 0.62 + sinY * chaseZ * 0.55 + shakeX + windSwayX,
       chaseY + this.playerY * 0.32 + shakeY,
-      chaseZ
+      cosY * chaseZ
     );
-    _vec3B.set(this.playerX * 0.35, 1.55 + this.playerY * 0.25, -11);
+    _vec3B.set(
+      this.playerX * 0.35 - sinY * 11,
+      1.55 + this.playerY * 0.25,
+      -11 * cosY
+    );
     this.dampCamera(_vec3A, _vec3B, targetFov, dt, 10);
+  }
+
+  private handleZoneHazardHit(
+    calloutLabel: string,
+    obstacleKind: ObstacleKind,
+    isInvincible: boolean,
+    hoverActive: boolean
+  ): void {
+    if (hoverActive && !isInvincible) {
+      this.abilityActiveTimer = 0;
+      this.activePowerUpKind = null;
+      this.invulnerableTimer = 1.25;
+      this.screenShake = 0.28;
+      this.audio.playShieldShatter();
+      this.haptics.shieldOrNearMiss();
+      this.spawnBurst(this.playerX, 1.15, 0, 0x34d399, 20);
+      this.showCallout('CHAI-BOARD SAVED YOU!', '#34d399');
+      return;
+    }
+
+    const resolution = resolveStreetHit({
+      leg: this.leg,
+      isInvincible,
+      shields: this.shields,
+      teaHitsRemaining: this.teaHitsRemaining,
+      stumbleWarning: this.stumbleWarningTimer > 0,
+      secondWindAvailable: this.secondWindAvailable,
+      customersPacified: this.customersPacified,
+      obstacleKind,
+    });
+
+    this.shields = resolution.remainingShields;
+    this.teaHitsRemaining = resolution.remainingTeaHits;
+    this.secondWindAvailable = resolution.remainingSecondWind;
+    this.customerProximity = Math.max(
+      0.15,
+      Math.min(1, this.customerProximity + resolution.customerProximityDelta)
+    );
+
+    if (resolution.outcome === 'smashed') {
+      this.invulnerableTimer = 0.8;
+      this.showCallout('TURBO BLASTED THROUGH!', '#fb923c');
+      return;
+    }
+    if (resolution.outcome === 'shield_absorbed') {
+      this.invulnerableTimer = 1.25;
+      this.screenShake = 0.28;
+      this.audio.playShieldShatter();
+      this.haptics.shieldOrNearMiss();
+      this.spawnBurst(this.playerX, 1.15, 0, 0x34d399, 18);
+      this.showCallout('SHIELD ABSORBED HAZARD!', '#34d399');
+      return;
+    }
+    if (resolution.outcome === 'second_wind') {
+      this.invulnerableTimer = 2.2;
+      this.stumbleWarningTimer = 0;
+      this.screenShake = 0.35;
+      this.audio.playAbility();
+      this.haptics.shieldOrNearMiss();
+      this.spawnBurst(this.playerX, 1.2, 0, 0x38bdf8, 24);
+      this.showBanner('SECOND WIND KADAK!', 'Escaped danger — keep sprinting!');
+      return;
+    }
+    if (resolution.outcome === 'tea_spill_uturn') {
+      this.haptics.crashOrSpill();
+      this.triggerDramaticFunnyUTurn();
+      return;
+    }
+    if (resolution.outcome === 'tea_spill_hit' || resolution.outcome === 'stumble') {
+      this.stumbleWarningTimer = this.customersPacified ? 0 : 4.8;
+      this.runnerStumbleAnimTimer = 0.72;
+      this.invulnerableTimer = 1.1;
+      this.screenShake = 0.36;
+      this.audio.playTeaSpillHit();
+      this.haptics.crashOrSpill();
+      this.showCallout(calloutLabel, '#ef4444');
+      return;
+    }
+
+    this.haptics.crashOrSpill();
+    this.enterCaughtForcedToWork();
   }
 
   private collectLanePowerUp(kind: PowerUpKind): void {
@@ -2443,9 +2705,9 @@ export class TempleRunEngine {
 
     // Wide cinematic diorama framing: golden-hour sky visible above EPSON/ASUS/PC Solution,
     // zero overlap with top HTML crest, and full-body characters + contact shadows cleanly above bottom card!
-    let titleZ = 13.8;
-    let titleY = 3.25;
-    let lookY = 3.95;
+    let titleZ = 14.0;
+    let titleY = 3.1;
+    let lookY = 3.45;
 
     if (aspect < 1) {
       const halfTanV = Math.tan(THREE.MathUtils.degToRad(fov * 0.5));
@@ -2539,6 +2801,12 @@ export class TempleRunEngine {
       abilityActiveTimer: this.abilityActiveTimer,
       abilityActiveMax: this.abilityActiveMax,
       secondWindAvailable: this.secondWindAvailable,
+      secondWindWindowTimer: this.secondWindWindowTimer,
+      secondWindWindowMax: SECOND_WIND_WINDOW_SEC,
+      secondWindCost: SECOND_WIND_COST,
+      activeZoneKind: this.activeZoneKind,
+      turnPromptDir: this.turnPromptDir,
+      turnPromptUrgent: this.turnPromptUrgent,
       storedPowerUp: this.storedPowerUp,
       activePowerUpKind: this.activePowerUpKind,
       lastPowerUpLabel: this.lastPowerUpLabel,
@@ -2576,6 +2844,9 @@ export class TempleRunEngine {
       } else if (e.code === 'KeyE' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         e.preventDefault();
         this.triggerAbility();
+      } else if (e.code === 'KeyQ') {
+        e.preventDefault();
+        this.activateSecondWindStartBoost();
       } else if (e.code === 'Escape' || e.code === 'KeyP') {
         e.preventDefault();
         this.togglePause();
@@ -2684,10 +2955,6 @@ export class TempleRunEngine {
     el.removeEventListener('pointermove', this.onPointerMove);
     el.removeEventListener('pointerup', this.onPointerUp);
     el.removeEventListener('webglcontextlost', this.onContextLost);
-
-    this.runner?.mixamo?.dispose();
-    this.bossRig?.mixamo?.dispose();
-    this.customerPack?.members.forEach((m) => m.mixamo?.dispose());
 
     this.audio.dispose();
     this.envRT?.dispose();

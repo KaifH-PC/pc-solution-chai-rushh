@@ -50,6 +50,10 @@ export type AbilityId = 'tea_shield' | 'coin_magnet' | 'chai_dash' | 'second_win
 
 export type PowerUpKind = 'chai_board' | 'coin_magnet' | 'kadak_boost';
 
+export type ShopTab = 'gear' | 'skins' | 'runners';
+
+export type RoadZoneKind = 'normal' | 'pothole_lane' | 'tight_gali' | 'railway_turn';
+
 /**
  * 11 Authentic Indian Computer-Market Street Obstacles:
  * - Jumpable Low: cat6_cables, printer_boxes, smoking_ups, stray_dog
@@ -380,6 +384,12 @@ export interface RunStats {
   abilityActiveTimer: number;
   abilityActiveMax: number;
   secondWindAvailable: boolean;
+  secondWindWindowTimer: number;
+  secondWindWindowMax: number;
+  secondWindCost: number;
+  activeZoneKind: RoadZoneKind;
+  turnPromptDir: -1 | 1 | null;
+  turnPromptUrgent: boolean;
   isNewBest: boolean;
   bossVerdict: BossVerdict | null;
   playerMood: PlayerMood | null;

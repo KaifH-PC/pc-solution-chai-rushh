@@ -14,6 +14,7 @@ import {
   ObstacleKind,
   PlayerMood,
   PowerUpKind,
+  RoadZoneKind,
   RunLeg,
   SaveData,
   SKINS,
@@ -30,13 +31,15 @@ import {
 export const SAVE_STORAGE_KEY = 'pc_solution_chai_rush_v2';
 const LEGACY_STORAGE_KEY = 'chai_rush_save_v1';
 
-export const LANE_WIDTH = 2.65;
+export const LANE_WIDTH = 2.35;
 export const LANE_X: readonly [number, number, number] = [-LANE_WIDTH, 0, LANE_WIDTH];
 export const SEGMENT_LENGTH = 18;
 export const MIN_LANE_CLEARANCE = 19;
 export const VEHICLE_FORWARD_CLEARANCE = 38;
 export const MAX_TEA_HITS = 3;
 export const UDHAAR_PENALTY_SEC = 12;
+export const SECOND_WIND_COST = 25;
+export const SECOND_WIND_WINDOW_SEC = 4.0;
 
 export const CHAI_TIER_PRICES = {
   boss_only: 10,
@@ -259,6 +262,42 @@ export function getGearUpgradeCost(gearId: GearId, currentLevel: number): number
   const def = GEARS.find((g) => g.id === gearId);
   if (!def || currentLevel >= def.maxLevel) return null;
   return def.baseCost + (currentLevel - 1) * def.costStep;
+}
+
+export interface ShopRecommendations {
+  canUpgradeGear: boolean;
+  canBuySkin: boolean;
+  anyAffordable: boolean;
+}
+
+export function getShopRecommendations(save: SaveData): ShopRecommendations {
+  const canUpgradeGear = GEARS.some((gear) => {
+    const cost = getGearUpgradeCost(gear.id, save.gearLevels[gear.id]);
+    return cost !== null && save.coins >= cost;
+  });
+  const canBuySkin = SKINS.some(
+    (skin) => !save.unlockedSkins.includes(skin.id) && save.coins >= skin.cost
+  );
+  return {
+    canUpgradeGear,
+    canBuySkin,
+    anyAffordable: canUpgradeGear || canBuySkin,
+  };
+}
+
+export function purchaseSecondWindStartBoost(
+  save: SaveData
+): { next: SaveData; purchased: boolean } {
+  if (save.coins < SECOND_WIND_COST) {
+    return { next: save, purchased: false };
+  }
+  return {
+    next: {
+      ...save,
+      coins: save.coins - SECOND_WIND_COST,
+    },
+    purchased: true,
+  };
 }
 
 export interface GearStats {
@@ -712,7 +751,7 @@ export function checkObstacleHit(input: ObstacleCheckInput): boolean {
   const xDiff = Math.abs(input.playerX - laneX);
   const isWideVehicle =
     input.kind === 'rickshaw' || input.kind === 'cpu_scooter' || input.kind === 'compact_car';
-  const laneHitThreshold = input.kind === 'compact_car' ? 1.06 : isWideVehicle ? 1.0 : 0.9;
+  const laneHitThreshold = input.kind === 'compact_car' ? 0.98 : isWideVehicle ? 0.92 : 0.82;
   if (xDiff > laneHitThreshold) return false;
 
   switch (input.kind) {
@@ -917,10 +956,127 @@ export function createLaneClearanceTracker(): LaneClearanceTracker {
   };
 }
 
+export interface SegmentZoneMeta {
+  kind: RoadZoneKind;
+  /** Completely caved-in, waterlogged lane taken out of play (25–40m stretch) */
+  potholeLane?: number;
+  /** 0 = entry half of the 36m pothole closure, 1 = continuation half */
+  potholePart?: 0 | 1;
+  /** Remaining open lane indices inside a Tight Gali alley squeeze */
+  galiAllowedLanes?: number[];
+  /** 0 = entry half, 1 = continuation half */
+  galiPart?: 0 | 1;
+  /** Required 90-degree side-street turn (-1 = Left, +1 = Right) at a Railway Crossing */
+  turnDirection?: -1 | 1;
+}
+
+/**
+ * Deterministic Indian Street Special Zone scheduler:
+ * - Pothole Lane-Closures: 2 consecutive segments (36m, within 25-40m) taking 1 lane out of play.
+ * - Tight Galis: 2 consecutive segments (36m) narrowing road from 3 lanes down to 1-2 tight lanes.
+ * - Indian Railway Crossings: 90-degree Left/Right side-street turns before a lowering boom barrier & express train.
+ */
+export function resolveSegmentZone(
+  segmentIndex: number,
+  nearLandmark: boolean
+): SegmentZoneMeta {
+  if (segmentIndex < 4 || nearLandmark) {
+    return { kind: 'normal' };
+  }
+  const offset = segmentIndex - 4;
+  const cyclePos = offset % 16;
+  const cycleNum = Math.floor(offset / 16);
+
+  if (cyclePos === 0 || cyclePos === 1) {
+    // 36m (2 segments) caved-in muddy/waterlogged road-damage lane closure
+    const potholeLane = (cycleNum * 2 + 1) % 3;
+    return {
+      kind: 'pothole_lane',
+      potholeLane,
+      potholePart: cyclePos as 0 | 1,
+    };
+  }
+
+  if (cyclePos === 5 || cyclePos === 6) {
+    // 36m (2 segments) Tight Gali alley squeeze: alternates 2-lane and thrilling 1-lane pinches
+    const galiAllowedLanes =
+      cycleNum % 3 === 0 ? [0, 1] : cycleNum % 3 === 1 ? [1] : [1, 2];
+    return {
+      kind: 'tight_gali',
+      galiAllowedLanes,
+      galiPart: (cyclePos - 5) as 0 | 1,
+    };
+  }
+
+  if (cyclePos === 11) {
+    // Indian Railway Crossing blocking straight path with a 90-degree Left or Right turn!
+    const turnDirection: -1 | 1 = cycleNum % 2 === 0 ? -1 : 1;
+    return {
+      kind: 'railway_turn',
+      turnDirection,
+    };
+  }
+
+  return { kind: 'normal' };
+}
+
+/**
+ * Checks whether the runner stepped into a sunken, waterlogged pothole lane-closure.
+ * Because these are long 36m caved-in stretches, stepping into the blocked lane while grounded
+ * triggers an immediate splashy stumble/wipeout.
+ */
+export function checkPotholeLaneHazard(
+  potholeLane: number | undefined,
+  playerX: number,
+  playerY: number
+): boolean {
+  if (potholeLane === undefined) return false;
+  const laneX = LANE_X[potholeLane];
+  return Math.abs(playerX - laneX) < 0.9 && playerY < 0.72;
+}
+
+/**
+ * Checks whether the runner is colliding with the encroaching shopfronts/walls of a Tight Gali.
+ */
+export function checkTightGaliCollision(
+  allowedLanes: number[] | undefined,
+  playerX: number
+): { hit: boolean; pushLane: number } {
+  if (!allowedLanes || allowedLanes.length === 0 || allowedLanes.length >= 3) {
+    return { hit: false, pushLane: 1 };
+  }
+  let closestAllowed = allowedLanes[0];
+  let minAllowedDist = Math.abs(playerX - LANE_X[closestAllowed]);
+  for (const lane of allowedLanes) {
+    const d = Math.abs(playerX - LANE_X[lane]);
+    if (d < minAllowedDist) {
+      minAllowedDist = d;
+      closestAllowed = lane;
+    }
+  }
+  const minX = LANE_X[Math.min(...allowedLanes)] - 0.98;
+  const maxX = LANE_X[Math.max(...allowedLanes)] + 0.98;
+  const hit = playerX < minX || playerX > maxX;
+  return { hit, pushLane: closestAllowed };
+}
+
+/**
+ * Resolves a player's swipe/arrow direction input inside an approaching Railway Crossing 90-degree turn zone.
+ */
+export function checkRailwayTurnInput(
+  inTurnZone: boolean,
+  requiredDir: -1 | 1 | null,
+  inputDir: -1 | 1
+): 'turn_success' | 'wrong_way' | 'not_in_zone' {
+  if (!inTurnZone || requiredDir === null) return 'not_in_zone';
+  return inputDir === requiredDir ? 'turn_success' : 'wrong_way';
+}
+
 export interface GenerateSegmentOptions {
   leg?: RunLeg;
   difficulty?: DifficultyId;
   laneTracker?: LaneClearanceTracker;
+  zone?: SegmentZoneMeta;
 }
 
 /**
@@ -928,9 +1084,12 @@ export interface GenerateSegmentOptions {
  * 1. Strict per-lane forward-Z clearance (>= 19 units for static hazards, >= 38 units for moving vehicles)
  *    so oncoming cars/rickshaws NEVER overlap or clip into static obstacles or pedestrians.
  * 2. Strict dual-currency split:
- *    - Leg 1 (`to_teashop`): Floating ₹5 / ₹10 Indian Rupee coins only. Tuned so normal play earns
- *      ~₹15-₹35 while ONLY a skilled run taking risky ₹10 jump/slide/combo lines earns ₹50 for the Full Tray.
+ *    - Leg 1 (`to_teashop`): Floating ₹1/₹2/₹5/₹10 Indian Rupee coins only.
  *    - Leg 2 (`to_pc_solution`): Glowing PC Tech Coins only (saved to Shop & Gear bank).
+ * 3. Full road-zone awareness:
+ *    - Pothole lane-closures keep all traffic, obstacles & pickups strictly out of the broken lane.
+ *    - Tight Galis keep all obstacles & pickups strictly inside the remaining open lane(s).
+ *    - Railway Crossing turn intersections remain clean so the player focuses on the 90-degree turn.
  */
 export function generateSegmentPattern(
   segmentIndex: number,
@@ -950,7 +1109,45 @@ export function generateSegmentPattern(
     opts?.difficulty ?? (streetPhase <= 1 ? 'easy' : streetPhase === 2 ? 'medium' : 'hard');
   const diffCfg = getDifficultyConfig(difficulty);
   const tracker = opts?.laneTracker ?? createLaneClearanceTracker();
+  const zone: SegmentZoneMeta = opts?.zone ?? { kind: 'normal' };
   const segBaseZ = -segmentIndex * SEGMENT_LENGTH;
+
+  // Railway crossing intersection: keep road surface clean for the dramatic 90-degree turn!
+  if (zone.kind === 'railway_turn') {
+    const guideLane = zone.turnDirection === -1 ? 0 : 2;
+    if (leg === 'to_teashop') {
+      pickups.push({
+        lane: guideLane,
+        zOffset: -7.5,
+        y: 1.0,
+        type: 'coin',
+        currencyKind: 'rupee_5',
+        currencyValue: 5,
+      });
+    } else {
+      pickups.push({
+        lane: guideLane,
+        zOffset: -7.5,
+        y: 1.0,
+        type: 'coin',
+        currencyKind: 'tech_coin',
+        currencyValue: 1,
+      });
+    }
+    return { obstacles, pickups };
+  }
+
+  // Right after a railway crossing turn, give the runner a clean recovery landing strip!
+  if (segmentIndex >= 4 && (segmentIndex - 4) % 16 === 12) {
+    return { obstacles, pickups };
+  }
+
+  const playableLanes: number[] =
+    zone.kind === 'pothole_lane' && zone.potholeLane !== undefined
+      ? [0, 1, 2].filter((l) => l !== zone.potholeLane)
+      : zone.kind === 'tight_gali' && zone.galiAllowedLanes && zone.galiAllowedLanes.length > 0
+        ? [...zone.galiAllowedLanes]
+        : [0, 1, 2];
 
   const canPlaceInLane = (lane: number, zOffset: number, kind: ObstacleKind): boolean => {
     const worldZ = segBaseZ + zOffset;
@@ -1030,7 +1227,7 @@ export function generateSegmentPattern(
     segmentIndex >= 4 &&
     (segmentIndex % 6 === 3 || rng() < diffCfg.vehicleChance * 0.65);
 
-  const safeLane = Math.floor(rng() * 3);
+  const safeLane = playableLanes[Math.floor(rng() * playableLanes.length)];
   const staticHazards: ObstacleKind[] = [
     'customer_blocker',
     'cat6_cables',
@@ -1046,7 +1243,8 @@ export function generateSegmentPattern(
       ? ['rickshaw', 'cpu_scooter']
       : ['rickshaw', 'cpu_scooter', 'compact_car'];
 
-  const blockerCount = isBreatherWave
+  const maxBlockersAllowed = Math.max(0, playableLanes.length - 1);
+  const rawBlockerCount = isBreatherWave
     ? rng() < 0.45
       ? 1
       : 0
@@ -1057,8 +1255,9 @@ export function generateSegmentPattern(
       : rng() < diffCfg.twoBlockChance
         ? 2
         : 1;
+  const blockerCount = Math.min(maxBlockersAllowed, rawBlockerCount);
 
-  const candidateLanes = [0, 1, 2].filter((l) => l !== safeLane);
+  const candidateLanes = playableLanes.filter((l) => l !== safeLane);
   if (rng() < 0.5) candidateLanes.reverse();
   const chosenLanes = candidateLanes.slice(0, blockerCount);
   const blockedLanes = new Set<number>();
@@ -1185,8 +1384,8 @@ export function generateSegmentPattern(
         });
       }
     } else if (segmentIndex % 3 === 0) {
-      // Standard/safe path: ONLY smaller ₹1 or ₹2 coins on an alternate lane (never blocking all clear lines!)
-      const openSafeLanes = [0, 1, 2].filter((l) => !blockedLanes.has(l));
+      // Standard/safe path: ONLY smaller ₹1 or ₹2 coins on an alternate open lane
+      const openSafeLanes = playableLanes.filter((l) => !blockedLanes.has(l));
       const coinLane =
         openSafeLanes.length > 1
           ? openSafeLanes.find((l) => l !== 1) ?? openSafeLanes[0]
@@ -1236,7 +1435,7 @@ export function generateSegmentPattern(
         }
       }
     } else {
-      const openSideLanes = [0, 1, 2].filter((l) => l !== safeLane && !blockedLanes.has(l));
+      const openSideLanes = playableLanes.filter((l) => l !== safeLane && !blockedLanes.has(l));
       if (openSideLanes.length > 0 && segmentIndex % 4 === 0) {
         const bonusLane = openSideLanes[0];
         for (let i = 0; i < 3; i++) {

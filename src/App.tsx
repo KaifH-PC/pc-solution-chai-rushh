@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MidRunCutsceneKind, TempleRunEngine } from './game/TempleRunEngine';
 import {
-  AbilityId,
   ChaiTier,
   CharacterId,
   DifficultyId,
@@ -9,6 +8,7 @@ import {
   GearId,
   RunStats,
   SaveData,
+  ShopTab,
   SkinId,
 } from './game/types';
 import {
@@ -17,8 +17,9 @@ import {
   MAX_TEA_HITS,
   persistSaveData,
   purchaseGearUpgrade,
-  purchaseOrEquipAbility,
   purchaseOrEquipSkin,
+  SECOND_WIND_COST,
+  SECOND_WIND_WINDOW_SEC,
   selectCharacterLikeness,
 } from './game/progression';
 import { TitleOverlay } from './components/TitleOverlay';
@@ -123,6 +124,12 @@ const INITIAL_STATS: RunStats = {
   abilityActiveTimer: 0,
   abilityActiveMax: 5.5,
   secondWindAvailable: false,
+  secondWindWindowTimer: 0,
+  secondWindWindowMax: SECOND_WIND_WINDOW_SEC,
+  secondWindCost: SECOND_WIND_COST,
+  activeZoneKind: 'normal',
+  turnPromptDir: null,
+  turnPromptUrgent: false,
   storedPowerUp: null,
   activePowerUpKind: null,
   lastPowerUpLabel: null,
@@ -150,7 +157,13 @@ export default function App() {
   const [phase, setPhase] = useState<GamePhase>('title');
   const [stats, setStats] = useState<RunStats>(INITIAL_STATS);
   const [shopOpen, setShopOpen] = useState(false);
+  const [shopTab, setShopTab] = useState<ShopTab>('gear');
   const [activeCutscene, setActiveCutscene] = useState<ActiveCutscene | null>(null);
+
+  const handleOpenShopAt = useCallback((tab: ShopTab = 'gear') => {
+    setShopTab(tab);
+    setShopOpen(true);
+  }, []);
 
   const applySaveUpdate = useCallback((updater: (prev: SaveData) => SaveData) => {
     setSave((prev) => {
@@ -283,6 +296,10 @@ export default function App() {
     engineRef.current?.triggerAbility();
   }, []);
 
+  const handleActivateSecondWind = useCallback(() => {
+    engineRef.current?.activateSecondWindStartBoost();
+  }, []);
+
   const handleToggleMute = useCallback(() => {
     applySaveUpdate((prev) => ({ ...prev, muted: !prev.muted }));
   }, [applySaveUpdate]);
@@ -318,13 +335,6 @@ export default function App() {
     [applySaveUpdate]
   );
 
-  const handleBuyOrEquipAbility = useCallback(
-    (abilityId: AbilityId) => {
-      applySaveUpdate((prev) => purchaseOrEquipAbility(prev, abilityId).next);
-    },
-    [applySaveUpdate]
-  );
-
   const showHud =
     !activeCutscene && (phase === 'playing' || phase === 'intro' || phase === 'uturn');
 
@@ -338,8 +348,7 @@ export default function App() {
           save={save}
           onStart={handleStartRun}
           onReplayIntro={handleReplayIntro}
-          onOpenShop={() => setShopOpen(true)}
-          onSelectCharacter={handleSelectCharacter}
+          onOpenShop={handleOpenShopAt}
           onSelectDifficulty={handleSelectDifficulty}
           onToggleMute={handleToggleMute}
         />
@@ -353,6 +362,7 @@ export default function App() {
           onPause={handleTogglePause}
           onToggleMute={handleToggleMute}
           onTriggerAbility={handleTriggerAbility}
+          onActivateSecondWind={handleActivateSecondWind}
           onDismissHints={handleDismissHints}
         />
       )}
@@ -376,19 +386,19 @@ export default function App() {
             onToggleHaptics={handleToggleHaptics}
             onNextPhase={handleNextPhase}
             onRetry={handleRetry}
-            onOpenShop={() => setShopOpen(true)}
+            onOpenShop={() => handleOpenShopAt('gear')}
             onReturnTitle={handleReturnTitle}
           />
         )}
 
       <ShopModal
         open={shopOpen}
+        initialTab={shopTab}
         save={save}
         onClose={() => setShopOpen(false)}
         onSelectCharacter={handleSelectCharacter}
         onBuyOrEquipSkin={handleBuyOrEquipSkin}
         onUpgradeGear={handleUpgradeGear}
-        onBuyOrEquipAbility={handleBuyOrEquipAbility}
       />
 
       <VideoCutsceneOverlay

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   CHAI_TIER_PRICES,
   checkObstacleHit,
+  checkPotholeLaneHazard,
+  checkRailwayTurnInput,
+  checkTightGaliCollision,
   computeGearStats,
   computeRunnerSpeed,
   createDefaultSaveData,
@@ -13,6 +16,7 @@ import {
   getDifficultyConfig,
   getGearUpgradeCost,
   getNextDifficulty,
+  getShopRecommendations,
   isMovingVehicle,
   JUMPABLE_OBSTACLES,
   LANE_BLOCKER_OBSTACLES,
@@ -22,10 +26,13 @@ import {
   purchaseGearUpgrade,
   purchaseOrEquipAbility,
   purchaseOrEquipSkin,
+  purchaseSecondWindStartBoost,
+  resolveSegmentZone,
   resolveStreetHit,
   resolveTeaTasteTier,
   resolveTeaTierPurchase,
   rollRandomWeather,
+  SECOND_WIND_COST,
   SEGMENT_LENGTH,
   SLIDEABLE_OBSTACLES,
   UDHAAR_PENALTY_SEC,
@@ -461,3 +468,95 @@ test('strict lane clearance prevents vehicle/obstacle overlap and enforces Leg 1
     assert.ok(totalTechCoins >= 30, `Leg 2 (${diff}) should spawn ample Tech Coins (${totalTechCoins})`);
   }
 });
+
+test('shop recommendations detect affordable gear upgrades and skins accurately', () => {
+  const defaultSave = createDefaultSaveData(); // starts with 240 coins (gear lv1 = 80, skin = 150)
+  const rec = getShopRecommendations(defaultSave);
+  assert.equal(rec.canUpgradeGear, true);
+  assert.equal(rec.canBuySkin, true);
+  assert.equal(rec.anyAffordable, true);
+
+  const lowCoins = { ...defaultSave, coins: 95 };
+  const recLow = getShopRecommendations(lowCoins);
+  assert.equal(recLow.canUpgradeGear, true);
+  assert.equal(recLow.canBuySkin, false);
+
+  const broke = { ...defaultSave, coins: 10 };
+  const recBroke = getShopRecommendations(broke);
+  assert.equal(recBroke.canUpgradeGear, false);
+  assert.equal(recBroke.canBuySkin, false);
+  assert.equal(recBroke.anyAffordable, false);
+});
+
+test('Second Wind Kadak start boost deducts Tech Coins cleanly and rejects when underfunded', () => {
+  const save = { ...createDefaultSaveData(), coins: 40 };
+  const ok = purchaseSecondWindStartBoost(save);
+  assert.equal(ok.purchased, true);
+  assert.equal(ok.next.coins, 40 - SECOND_WIND_COST);
+
+  const fail = purchaseSecondWindStartBoost(ok.next);
+  assert.equal(fail.purchased, false);
+  assert.equal(fail.next.coins, ok.next.coins);
+});
+
+test('Pothole lane-closures span 36m (2 segments), exclude all traffic/obstacles/pickups from closed lane, and trigger splash hit if entered', () => {
+  const z4 = resolveSegmentZone(4, false);
+  const z5 = resolveSegmentZone(5, false);
+  assert.equal(z4.kind, 'pothole_lane');
+  assert.equal(z5.kind, 'pothole_lane');
+  assert.equal(z4.potholeLane, z5.potholeLane);
+  assert.equal(z4.potholePart, 0);
+  assert.equal(z5.potholePart, 1);
+
+  const closedLane = z4.potholeLane!;
+  const tracker = createLaneClearanceTracker();
+  for (const [seg, zone] of [
+    [4, z4],
+    [5, z5],
+  ] as const) {
+    const pat = generateSegmentPattern(seg, 2, () => 0.42, {
+      leg: 'to_teashop',
+      difficulty: 'medium',
+      laneTracker: tracker,
+      zone,
+    });
+    for (const obs of pat.obstacles) {
+      assert.notEqual(obs.lane, closedLane, 'No vehicle or obstacle may spawn inside closed pothole lane');
+    }
+    for (const p of pat.pickups) {
+      assert.notEqual(p.lane, closedLane, 'No pickup may spawn inside closed pothole lane');
+    }
+  }
+
+  assert.equal(checkPotholeLaneHazard(closedLane, LANE_X[closedLane], 0.05), true);
+  const openLane = [0, 1, 2].find((l) => l !== closedLane)!;
+  assert.equal(checkPotholeLaneHazard(closedLane, LANE_X[openLane], 0.05), false);
+});
+
+test('Tight Galis and Railway Crossing 90-degree turns resolve cleanly and remain 100% solvable', () => {
+  const gali0 = resolveSegmentZone(9, false);
+  const gali1 = resolveSegmentZone(10, false);
+  assert.equal(gali0.kind, 'tight_gali');
+  assert.equal(gali1.kind, 'tight_gali');
+  assert.ok(gali0.galiAllowedLanes && gali0.galiAllowedLanes.length <= 2);
+
+  const galiPat = generateSegmentPattern(9, 2, () => 0.3, {
+    leg: 'to_pc_solution',
+    difficulty: 'hard',
+    zone: gali0,
+  });
+  for (const obs of galiPat.obstacles) {
+    assert.ok(gali0.galiAllowedLanes!.includes(obs.lane));
+  }
+  const blockedOuterLane = [0, 1, 2].find((l) => !gali0.galiAllowedLanes!.includes(l))!;
+  assert.equal(checkTightGaliCollision(gali0.galiAllowedLanes, LANE_X[blockedOuterLane]).hit, true);
+  assert.equal(checkTightGaliCollision(gali0.galiAllowedLanes, LANE_X[gali0.galiAllowedLanes![0]]).hit, false);
+
+  const rail = resolveSegmentZone(15, false);
+  assert.equal(rail.kind, 'railway_turn');
+  assert.ok(rail.turnDirection === -1 || rail.turnDirection === 1);
+  assert.equal(checkRailwayTurnInput(true, rail.turnDirection!, rail.turnDirection!), 'turn_success');
+  assert.equal(checkRailwayTurnInput(true, rail.turnDirection!, (-rail.turnDirection!) as -1 | 1), 'wrong_way');
+  assert.equal(checkRailwayTurnInput(false, rail.turnDirection!, rail.turnDirection!), 'not_in_zone');
+});
+

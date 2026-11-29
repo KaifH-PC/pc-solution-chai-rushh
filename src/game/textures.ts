@@ -56,23 +56,23 @@ export function createAsphaltRoadTextures(anisotropy: number): {
     ctxB.fillRect(x, y, sz, sz);
   }
 
-  // Subtle darker tire-wear tracks along all 3 lane centers
-  for (const cx of [100, 256, 412]) {
-    const wearGrad = ctxC.createLinearGradient(cx - 44, 0, cx + 44, 0);
+  // Subtle darker tire-wear tracks along all 3 lane centers (calibrated to 7.8m road / 2.35m lanes)
+  for (const cx of [102, 256, 410]) {
+    const wearGrad = ctxC.createLinearGradient(cx - 38, 0, cx + 38, 0);
     wearGrad.addColorStop(0, 'rgba(12, 14, 18, 0)');
-    wearGrad.addColorStop(0.25, 'rgba(12, 14, 18, 0.28)');
-    wearGrad.addColorStop(0.5, 'rgba(18, 20, 24, 0.1)');
-    wearGrad.addColorStop(0.75, 'rgba(12, 14, 18, 0.28)');
+    wearGrad.addColorStop(0.25, 'rgba(12, 14, 18, 0.26)');
+    wearGrad.addColorStop(0.5, 'rgba(18, 20, 24, 0.08)');
+    wearGrad.addColorStop(0.75, 'rgba(12, 14, 18, 0.26)');
     wearGrad.addColorStop(1, 'rgba(12, 14, 18, 0)');
     ctxC.fillStyle = wearGrad;
-    ctxC.fillRect(cx - 44, 0, 88, 512);
+    ctxC.fillRect(cx - 38, 0, 76, 512);
   }
 
   // Subtle organic pavement hairline cracks (both color & bump)
-  ctxC.strokeStyle = 'rgba(10, 11, 14, 0.58)';
-  ctxC.lineWidth = 1.6;
-  ctxB.strokeStyle = 'rgba(32, 32, 32, 0.85)';
-  ctxB.lineWidth = 2;
+  ctxC.strokeStyle = 'rgba(10, 11, 14, 0.56)';
+  ctxC.lineWidth = 1.5;
+  ctxB.strokeStyle = 'rgba(32, 32, 32, 0.82)';
+  ctxB.lineWidth = 1.8;
   const crackSeeds = [
     [76, 38],
     [224, 196],
@@ -98,29 +98,29 @@ export function createAsphaltRoadTextures(anisotropy: number): {
   }
 
   // Warm golden dust accumulation right next to the curbs
-  const leftDust = ctxC.createLinearGradient(0, 0, 44, 0);
-  leftDust.addColorStop(0, 'rgba(188, 142, 92, 0.42)');
+  const leftDust = ctxC.createLinearGradient(0, 0, 36, 0);
+  leftDust.addColorStop(0, 'rgba(188, 142, 92, 0.4)');
   leftDust.addColorStop(1, 'rgba(188, 142, 92, 0)');
   ctxC.fillStyle = leftDust;
-  ctxC.fillRect(0, 0, 44, 512);
+  ctxC.fillRect(0, 0, 36, 512);
 
-  const rightDust = ctxC.createLinearGradient(512, 0, 468, 0);
-  rightDust.addColorStop(0, 'rgba(188, 142, 92, 0.42)');
+  const rightDust = ctxC.createLinearGradient(512, 0, 476, 0);
+  rightDust.addColorStop(0, 'rgba(188, 142, 92, 0.4)');
   rightDust.addColorStop(1, 'rgba(188, 142, 92, 0)');
   ctxC.fillStyle = rightDust;
-  ctxC.fillRect(468, 0, 44, 512);
+  ctxC.fillRect(476, 0, 36, 512);
 
-  // Solid high-contrast yellow curb shoulder lines
+  // Crisp balanced yellow curb shoulder lines
   ctxC.fillStyle = '#f5c024';
-  ctxC.fillRect(16, 0, 12, 512);
-  ctxC.fillRect(484, 0, 12, 512);
+  ctxC.fillRect(14, 0, 9, 512);
+  ctxC.fillRect(489, 0, 9, 512);
 
-  // Crisp high-contrast dashed white lane dividers
+  // Crisp balanced dashed white lane dividers aligned with x = ±1.175m
   ctxC.fillStyle = '#f8fafc';
-  const laneDivX = [176, 336];
+  const laneDivX = [179, 333];
   for (const dx of laneDivX) {
-    for (let y = 14; y < 512; y += 96) {
-      ctxC.fillRect(dx - 6, y, 12, 56);
+    for (let y = 16; y < 512; y += 96) {
+      ctxC.fillRect(dx - 4, y, 8, 50);
     }
   }
 
@@ -725,6 +725,42 @@ export function createTechCoinTexture(anisotropy: number): THREE.CanvasTexture {
 /** Legacy alias kept for compatibility */
 export function createCoinEmblemTexture(anisotropy: number): THREE.CanvasTexture {
   return createRupeeCoinTexture(anisotropy, 5);
+}
+
+/** High-contrast reflective Indian Railway Crossing diversion arrow sign (← TURN LEFT / TURN RIGHT →) */
+export function createTurnSignTexture(
+  anisotropy: number,
+  dir: -1 | 1
+): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 224);
+
+  // Bold dark navy reflective highway plate with bright amber-yellow chevron border
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 512, 224);
+
+  ctx.strokeStyle = '#facc15';
+  ctx.lineWidth = 14;
+  ctx.strokeRect(10, 10, 492, 204);
+
+  // Subtle top railway warning header bar
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(22, 22, 468, 44);
+  ctx.fillStyle = '#fef08a';
+  ctx.font = '900 26px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('RAILWAY CROSSING CLOSED', 256, 45);
+
+  // Huge bold glowing directional arrow + label
+  ctx.fillStyle = '#fde047';
+  ctx.font = '900 66px sans-serif';
+  ctx.fillText(dir === -1 ? '← TURN LEFT' : 'TURN RIGHT →', 256, 138);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /** Floating overhead 3D sprite badge for chasing customers (💻!, 🖨️!, 💢) */

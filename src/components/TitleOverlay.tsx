@@ -1,20 +1,21 @@
 import React from 'react';
-import { Film, Play, ShoppingBag, Volume2, VolumeX } from 'lucide-react';
+import { Film, Play, Shirt, Volume2, VolumeX, Wrench } from 'lucide-react';
 import {
   CHARACTERS,
-  CharacterId,
   DIFFICULTY_LIST,
   DifficultyId,
   SaveData,
+  ShopTab,
+  SKINS,
 } from '../game/types';
+import { getShopRecommendations } from '../game/progression';
 import { PortraitAvatar, TechCoinIcon } from './GameIcons';
 
 interface TitleOverlayProps {
   save: SaveData;
   onStart: () => void;
   onReplayIntro: () => void;
-  onOpenShop: () => void;
-  onSelectCharacter: (id: CharacterId) => void;
+  onOpenShop: (tab: ShopTab) => void;
   onSelectDifficulty: (diff: DifficultyId) => void;
   onToggleMute: () => void;
 }
@@ -24,17 +25,21 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onStart,
   onReplayIntro,
   onOpenShop,
-  onSelectCharacter,
   onSelectDifficulty,
   onToggleMute,
 }) => {
+  const recs = getShopRecommendations(save);
+  const activeRunner =
+    CHARACTERS.find((c) => c.id === save.selectedCharacter) ?? CHARACTERS[0];
+  const equippedSkin = SKINS.find((s) => s.id === save.equippedSkin) ?? SKINS[0];
+
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-5">
       {/* Top Bar + Compact Non-Overlapping Title Crest */}
       <div className="flex flex-col items-center gap-1">
         <div className="w-full max-w-5xl flex items-center justify-between">
           <div
-            className="pointer-events-auto flex items-center gap-2 rounded-lg bg-[#160f0a]/90 border border-cyan-400/40 px-3 py-1.5 shadow-lg"
+            className="pointer-events-auto flex items-center gap-2 rounded-lg bg-[#160f0a]/92 border border-cyan-400/40 px-3 py-1.5 shadow-lg"
             title="PC Tech Coins (earned on Leg 2 return sprints for Shop & Gear)"
           >
             <TechCoinIcon className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -57,7 +62,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               onClick={onReplayIntro}
               aria-label="Watch intro cutscene"
               title="Watch Intro"
-              className="flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-[#160f0a]/90 border border-amber-400/35 text-amber-200 hover:bg-[#2a1c13] transition-colors cursor-pointer shadow-lg"
+              className="flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-[#160f0a]/92 border border-amber-400/35 text-amber-200 hover:bg-[#2a1c13] transition-colors cursor-pointer shadow-lg"
             >
               <Film className="w-4 h-4" />
             </button>
@@ -65,7 +70,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               type="button"
               onClick={onToggleMute}
               aria-label={save.muted ? 'Unmute audio' : 'Mute audio'}
-              className="flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-[#160f0a]/90 border border-amber-400/35 text-amber-100 hover:bg-[#2a1c13] transition-colors cursor-pointer shadow-lg"
+              className="flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-[#160f0a]/92 border border-amber-400/35 text-amber-100 hover:bg-[#2a1c13] transition-colors cursor-pointer shadow-lg"
             >
               {save.muted ? (
                 <VolumeX className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -90,38 +95,12 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </div>
       </div>
 
-      {/* Bottom Controls Dock inside a subtle dark backing card cleanly below the 3D characters */}
+      {/* Bottom U-Shaped Dock cleanly below the 3D Runner & Boss */}
       <div className="w-full max-w-lg mx-auto flex flex-col items-center gap-1.5 pb-0.5 sm:pb-1">
-        <div className="pointer-events-auto w-full rounded-2xl bg-[#140d09]/92 border border-amber-400/30 p-2.5 sm:p-3 shadow-2xl flex flex-col items-center gap-2">
-          {/* Runner Likeness Switcher */}
-          <div className="flex items-center justify-center gap-1.5 sm:gap-2 w-full">
-            {CHARACTERS.map((char) => {
-              const active = save.selectedCharacter === char.id;
-              return (
-                <button
-                  key={char.id}
-                  type="button"
-                  onClick={() => onSelectCharacter(char.id)}
-                  className={`flex-1 flex items-center justify-center gap-2 px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
-                    active
-                      ? 'bg-amber-500 text-[#1b1109] font-bold shadow-sm'
-                      : 'bg-white/5 text-amber-100/85 hover:bg-white/10 font-medium border border-amber-300/15'
-                  }`}
-                >
-                  <PortraitAvatar
-                    profile={char}
-                    sizeClass="w-7 h-7 sm:w-8 sm:h-8 shrink-0"
-                    ringClass={active ? 'ring-2 ring-[#1b1109]' : 'ring-1 ring-amber-300/50'}
-                  />
-                  <span className="text-xs sm:text-sm truncate">{char.name}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* 3-Mode Difficulty & Live Scenery Switcher */}
+        <div className="pointer-events-auto w-full flex flex-col items-center gap-2">
+          {/* Compact 3-Mode Difficulty & Live Scenery Switcher */}
           <div
-            className="grid grid-cols-3 gap-1.5 w-full"
+            className="grid grid-cols-3 gap-1.5 w-full max-w-md rounded-xl bg-[#140d09]/92 border border-amber-400/25 p-1.5 shadow-xl"
             role="radiogroup"
             aria-label="Difficulty and scenery"
           >
@@ -140,15 +119,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   role="radio"
                   aria-checked={active}
                   onClick={() => onSelectDifficulty(diff.id)}
-                  className={`flex flex-col items-center justify-center px-2 py-1.5 rounded-xl border transition-all cursor-pointer leading-tight ${
+                  className={`flex flex-col items-center justify-center px-1.5 py-1 rounded-lg border transition-all cursor-pointer leading-tight ${
                     active
                       ? `${activeClasses} font-extrabold shadow-sm`
                       : 'bg-white/5 text-amber-100/80 hover:bg-white/10 border-white/10 font-semibold'
                   }`}
                 >
-                  <span className="text-xs sm:text-[13px]">{diff.label}</span>
+                  <span className="text-[11px] sm:text-xs">{diff.label}</span>
                   <span
-                    className={`text-[9px] sm:text-[10px] truncate max-w-full ${
+                    className={`text-[9px] truncate max-w-full ${
                       active ? 'opacity-90 font-bold' : 'text-amber-200/65'
                     }`}
                   >
@@ -159,31 +138,98 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             })}
           </div>
 
-          {/* Primary & Secondary Action Buttons */}
-          <div className="flex items-center justify-center gap-2.5 w-full">
-            <button
-              type="button"
-              onClick={onStart}
-              className="flex-1 flex items-center justify-center gap-2 px-5 py-2.5 sm:py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-[#0b1f14] font-display font-extrabold text-base sm:text-lg shadow-lg border-2 border-emerald-200/80 transition-all cursor-pointer whitespace-nowrap"
-            >
-              <Play className="w-5 h-5 fill-current" />
-              <span>Run For Chai!</span>
-            </button>
+          {/* U-SHAPED ACTION DOCK: Left Wing (Gear Upgrades) + Center (Run For Chai!) + Right Wing (Runners) + Bottom Bridge (Skins) */}
+          <div className="w-full rounded-2xl bg-[#140d09]/92 border border-amber-400/35 p-2 sm:p-2.5 shadow-2xl">
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.45fr)_minmax(0,1fr)] grid-rows-[auto_auto] gap-1.5 sm:gap-2 items-stretch">
+              {/* LEFT FLANK OF U: Gear Upgrades */}
+              <button
+                type="button"
+                onClick={() => onOpenShop('gear')}
+                data-shop-tab="gear"
+                className="relative row-span-2 flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-xl rounded-bl-2xl bg-[#23160f] hover:bg-[#332116] active:scale-[0.98] text-amber-100 border border-amber-400/40 transition-all cursor-pointer"
+              >
+                {recs.canUpgradeGear && (
+                  <span
+                    data-rec-badge="gear"
+                    className="absolute -top-2.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-md bg-amber-400 text-[#1b1109] font-extrabold text-[9px] sm:text-[10px] tracking-tight whitespace-nowrap shadow-md border border-amber-100 animate-pulse"
+                  >
+                    Upgrade Gear!
+                  </span>
+                )}
+                <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-300">
+                  <Wrench className="w-4 h-4" />
+                </div>
+                <span className="font-bold text-[11px] sm:text-xs text-center leading-tight">
+                  Gear Upgrades
+                </span>
+              </button>
 
-            <button
-              type="button"
-              onClick={onOpenShop}
-              className="flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 sm:py-3 rounded-xl bg-[#241811] hover:bg-[#332319] active:scale-[0.98] text-amber-200 font-bold text-sm sm:text-base border border-amber-400/45 transition-all cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span>Shop &amp; Gear</span>
-            </button>
+              {/* DOMINANT CENTER PLAY BUTTON (Nested inside the U) */}
+              <button
+                type="button"
+                data-start="true"
+                onClick={onStart}
+                className="flex items-center justify-center gap-2 px-3 sm:px-5 py-3 sm:py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-[#082013] font-display font-extrabold text-sm sm:text-lg shadow-lg border-2 border-emerald-200/85 transition-all cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current shrink-0" />
+                <span>Run For Chai!</span>
+              </button>
+
+              {/* RIGHT FLANK OF U: Runners */}
+              <button
+                type="button"
+                onClick={() => onOpenShop('runners')}
+                data-shop-tab="runners"
+                className="relative row-span-2 flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-xl rounded-br-2xl bg-[#23160f] hover:bg-[#332116] active:scale-[0.98] text-amber-100 border border-amber-400/40 transition-all cursor-pointer"
+              >
+                <PortraitAvatar
+                  profile={activeRunner}
+                  sizeClass="w-8 h-8 shrink-0"
+                  ringClass="ring-2 ring-amber-400/80"
+                />
+                <span className="font-bold text-[11px] sm:text-xs text-center leading-tight">
+                  Runners
+                </span>
+                <span className="text-[9px] text-amber-200/70 truncate max-w-full">
+                  {activeRunner.name.split(' ')[0]}
+                </span>
+              </button>
+
+              {/* BOTTOM BRIDGE OF U: Skins */}
+              <button
+                type="button"
+                onClick={() => onOpenShop('skins')}
+                data-shop-tab="skins"
+                className="relative flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-[#23160f] hover:bg-[#332116] active:scale-[0.98] text-amber-100 border border-amber-400/40 transition-all cursor-pointer"
+              >
+                <Shirt className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                <span className="font-bold text-[11px] sm:text-xs whitespace-nowrap">Skins</span>
+                {recs.canBuySkin ? (
+                  <span
+                    data-rec-badge="skins"
+                    className="px-1.5 py-0.5 rounded-md bg-cyan-400 text-[#06202b] font-extrabold text-[9px] sm:text-[10px] tracking-tight whitespace-nowrap shadow-sm border border-cyan-100 animate-pulse"
+                  >
+                    New Skin!
+                  </span>
+                ) : (
+                  <div className="flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                    {equippedSkin.swatchCss.slice(0, 2).map((hex, i) => (
+                      <span
+                        key={i}
+                        className="w-2.5 h-2.5 rounded-full border border-white/40"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Tiny non-intrusive single-line control text at the very bottom */}
-        <p className="text-[10px] sm:text-[11px] text-amber-100/80 hud-stroke-sm text-center whitespace-nowrap overflow-hidden text-ellipsis max-w-full px-2">
-          Swipe / Arrows · Up Jump · Down Roll · 2x Tap Power-Up
+        <p className="text-[10px] sm:text-[11px] text-amber-100/80 hud-stroke-sm text-center whitespace-nowrap overflow-hidden text-ellipsis max-w-full px-2 mt-0.5">
+          Swipe / Arrows · Up Jump · Down Roll · Turn at Railway Crossings
         </p>
       </div>
     </div>
