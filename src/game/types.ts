@@ -72,6 +72,25 @@ export type EndingSfxKind =
   | 'udhaar_late_scold'
   | 'caught_wipeout';
 
+export type EndingKey = 'all_chai' | 'boss_and_me' | 'boss_only' | 'caught';
+
+export type AchievementCategory = 'endings' | 'rupees' | 'tech_coins' | 'distance';
+
+export type AchievementId =
+  | 'ending_all_chai'
+  | 'ending_boss_and_me'
+  | 'ending_boss_only'
+  | 'ending_caught'
+  | 'rupees_100'
+  | 'rupees_500'
+  | 'rupees_1500'
+  | 'tech_500'
+  | 'tech_2000'
+  | 'tech_5000'
+  | 'dist_1500'
+  | 'dist_5000'
+  | 'dist_15000';
+
 /**
  * 11 Authentic Indian Computer-Market Street Obstacles:
  * - Jumpable Low: cat6_cables, printer_boxes, smoking_ups, stray_dog
@@ -331,6 +350,14 @@ export interface StreetPhase {
 export interface SaveData {
   /** Persistent PC Tech Coins bank earned strictly during Leg 2 & Boss Verdicts */
   coins: number;
+  /** Persistent saved ₹ Rupees wallet balance updated immediately across sessions */
+  rupeeBalance: number;
+  /** Cumulative ₹ Rupees collected across all runs */
+  totalRupeesCollected: number;
+  /** Cumulative PC Tech Coins collected across all runs */
+  totalTechCoinsCollected: number;
+  /** Cumulative distance (meters) traveled across all runs */
+  totalDistance: number;
   bestScore: number;
   bestDistance: number;
   highestPhase: number;
@@ -349,6 +376,10 @@ export interface SaveData {
   udhaarCount: number;
   /** Persistent unpaid Udhaar rupees owed at Sharma Chai Tapri (₹10 per strike) */
   udhaarOwedRupees: number;
+  /** Distinct endings achieved at PC Solution / on the street */
+  completedEndings: EndingKey[];
+  /** Unlocked achievement IDs persisted in localStorage */
+  unlockedAchievements: AchievementId[];
 }
 
 export interface RunStats {

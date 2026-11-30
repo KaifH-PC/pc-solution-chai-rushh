@@ -22,16 +22,27 @@ import {
   persistSaveData,
   purchaseGearUpgrade,
   purchaseOrEquipSkin,
+  resetAllSavedProgress,
   SECOND_WIND_COST,
   SECOND_WIND_WINDOW_SEC,
   selectCharacterLikeness,
 } from './game/progression';
+import {
+  AchievementDefinition,
+  evaluateAchievements,
+  hasSeenTutorialFlag,
+  setHasSeenTutorialFlag,
+} from './game/achievements';
 import { TitleOverlay } from './components/TitleOverlay';
 import { GameHud } from './components/GameHud';
 import { TeaShopModal } from './components/TeaShopModal';
 import { StatusModal } from './components/StatusModal';
 import { ShopModal } from './components/ShopModal';
 import { VideoCutsceneOverlay } from './components/VideoCutsceneOverlay';
+import { TutorialModal } from './components/TutorialModal';
+import { AchievementsModal } from './components/AchievementsModal';
+import { AchievementToast } from './components/AchievementToast';
+import { SettingsModal } from './components/SettingsModal';
 
 const VIDEO_PATHS = {
   intro: '/assets/aistudio/intro.mp4',
@@ -171,29 +182,74 @@ export default function App() {
   const [stats, setStats] = useState<RunStats>(INITIAL_STATS);
   const [shopOpen, setShopOpen] = useState(false);
   const [shopTab, setShopTab] = useState<ShopTab>('gear');
+  const [achievementsOpen, setAchievementsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tutorialMode, setTutorialMode] = useState<'first_run' | 'replay' | null>(null);
+  const [achievementToastQueue, setAchievementToastQueue] = useState<AchievementDefinition[]>([]);
   const [activeCutscene, setActiveCutscene] = useState<ActiveCutscene | null>(null);
+  const [webglError, setWebglError] = useState<string | null>(null);
 
   const handleOpenShopAt = useCallback((tab: ShopTab = 'gear') => {
+    setAchievementsOpen(false);
+    setSettingsOpen(false);
     setShopTab(tab);
     setShopOpen(true);
   }, []);
 
   const applySaveUpdate = useCallback((updater: (prev: SaveData) => SaveData) => {
     setSave((prev) => {
-      const next = updater(prev);
-      saveRef.current = next;
-      persistSaveData(next);
-      engineRef.current?.updateSave(next);
-      return next;
+      const updated = updater(prev);
+      const { nextSave, newlyUnlocked } = evaluateAchievements(updated);
+      saveRef.current = nextSave;
+      persistSaveData(nextSave);
+      engineRef.current?.updateSave(nextSave);
+      if (newlyUnlocked.length > 0) {
+        setAchievementToastQueue((queue) => [...queue, ...newlyUnlocked]);
+      }
+      return nextSave;
     });
+  }, []);
+
+  // Auto-advance queued achievement toast banners every 3.5 seconds
+  const activeAchievementToast = achievementToastQueue[0] ?? null;
+  useEffect(() => {
+    if (!activeAchievementToast) return;
+    const timer = window.setTimeout(() => {
+      setAchievementToastQueue((queue) => queue.slice(1));
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [activeAchievementToast]);
+
+  // Flush any unpersisted in-run distance/coins immediately when backgrounding or closing on mobile/APK
+  useEffect(() => {
+    const flushNow = () => {
+      engineRef.current?.flushProgressNow();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow();
+      }
+    };
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   useEffect(() => {
     document.body.dataset.state = activeCutscene
       ? 'cutscene'
-      : shopOpen
-        ? 'shop'
-        : phase;
+      : tutorialMode
+        ? 'tutorial'
+        : settingsOpen
+          ? 'settings'
+          : achievementsOpen
+            ? 'achievements'
+            : shopOpen
+              ? 'shop'
+              : phase;
     document.body.dataset.weather = stats.weatherId;
     document.body.dataset.scenery = stats.sceneryName;
     document.body.dataset.zone = stats.activeZoneKind;
@@ -213,6 +269,9 @@ export default function App() {
   }, [
     phase,
     shopOpen,
+    achievementsOpen,
+    settingsOpen,
+    tutorialMode,
     activeCutscene,
     stats.weatherId,
     stats.sceneryName,
@@ -229,32 +288,43 @@ export default function App() {
 
     const initialSave = loadSaveData();
     saveRef.current = initialSave;
-    const engine = new TempleRunEngine(mountEl, initialSave, {
-      onPhaseChange: (nextPhase) => {
-        setPhase(nextPhase);
-        if (nextPhase === 'stageclear' || nextPhase === 'caught') {
-          // If player walked back empty-handed from Udhaar hard-refusal, go straight to the Boss Verdict scolding card
-          if (nextPhase === 'stageclear' && latestStatsRef.current.walkedBackEmptyHanded) {
-            return;
+    let engine: TempleRunEngine;
+    try {
+      engine = new TempleRunEngine(mountEl, initialSave, {
+        onPhaseChange: (nextPhase) => {
+          setPhase(nextPhase);
+          if (nextPhase === 'stageclear' || nextPhase === 'caught') {
+            // If player walked back empty-handed from Udhaar hard-refusal, go straight to the Boss Verdict scolding card
+            if (nextPhase === 'stageclear' && latestStatsRef.current.walkedBackEmptyHanded) {
+              return;
+            }
+            engine.setExternalVideoPlaying(true);
+            const videoSrc = resolveEndingVideoSrc(nextPhase, latestStatsRef.current);
+            setActiveCutscene({ mode: 'ending', src: videoSrc });
           }
+        },
+        onMidRunCutscene: (kind) => {
           engine.setExternalVideoPlaying(true);
-          const videoSrc = resolveEndingVideoSrc(nextPhase, latestStatsRef.current);
-          setActiveCutscene({ mode: 'ending', src: videoSrc });
-        }
-      },
-      onMidRunCutscene: (kind) => {
-        engine.setExternalVideoPlaying(true);
-        setActiveCutscene({
-          mode: kind,
-          src: resolveMidRunVideoSrc(kind),
-        });
-      },
-      onStatsChange: (nextStats) => {
-        latestStatsRef.current = nextStats;
-        setStats(nextStats);
-      },
-      onSaveUpdate: (updater) => applySaveUpdate(updater),
-    });
+          setActiveCutscene({
+            mode: kind,
+            src: resolveMidRunVideoSrc(kind),
+          });
+        },
+        onStatsChange: (nextStats) => {
+          latestStatsRef.current = nextStats;
+          setStats(nextStats);
+        },
+        onSaveUpdate: (updater) => applySaveUpdate(updater),
+      });
+      setWebglError(null);
+    } catch (err) {
+      setWebglError(
+        err instanceof Error
+          ? err.message
+          : '3D graphics context could not be initialized.'
+      );
+      return;
+    }
     engineRef.current = engine;
 
     const params = new URLSearchParams(window.location.search);
@@ -279,15 +349,65 @@ export default function App() {
     };
   }, [applySaveUpdate]);
 
-  const handleStartRun = useCallback(() => {
+  const launchIntroAndRun = useCallback(() => {
     setShopOpen(false);
+    setAchievementsOpen(false);
+    setSettingsOpen(false);
     engineRef.current?.prepareAudioUnlock();
     engineRef.current?.setExternalVideoPlaying(true);
     setActiveCutscene({ mode: 'intro_start', src: VIDEO_PATHS.intro });
   }, []);
 
+  const handleStartRun = useCallback(() => {
+    if (!hasSeenTutorialFlag()) {
+      setShopOpen(false);
+      setAchievementsOpen(false);
+      setSettingsOpen(false);
+      setTutorialMode('first_run');
+      return;
+    }
+    launchIntroAndRun();
+  }, [launchIntroAndRun]);
+
+  const handleTutorialConfirm = useCallback(() => {
+    const mode = tutorialMode;
+    setHasSeenTutorialFlag(true);
+    setTutorialMode(null);
+    if (mode === 'first_run') {
+      launchIntroAndRun();
+    }
+  }, [tutorialMode, launchIntroAndRun]);
+
+  const handleTutorialSkip = useCallback(() => {
+    const mode = tutorialMode;
+    setHasSeenTutorialFlag(true);
+    setTutorialMode(null);
+    if (mode === 'first_run') {
+      launchIntroAndRun();
+    }
+  }, [tutorialMode, launchIntroAndRun]);
+
+  const handleReplayTutorial = useCallback(() => {
+    setSettingsOpen(false);
+    setTutorialMode('replay');
+  }, []);
+
+  const handleResetAllProgress = useCallback(() => {
+    const freshSave = resetAllSavedProgress();
+    saveRef.current = freshSave;
+    setSave(freshSave);
+    setAchievementToastQueue([]);
+    setSettingsOpen(false);
+    setAchievementsOpen(false);
+    setShopOpen(false);
+    setTutorialMode(null);
+    engineRef.current?.applyResetSave(freshSave);
+  }, []);
+
   const handleReplayIntro = useCallback(() => {
     setShopOpen(false);
+    setAchievementsOpen(false);
+    setSettingsOpen(false);
     engineRef.current?.prepareAudioUnlock();
     engineRef.current?.setExternalVideoPlaying(true);
     setActiveCutscene({ mode: 'intro_preview', src: VIDEO_PATHS.intro });
@@ -426,6 +546,26 @@ export default function App() {
       {/* Isolated WebGL Canvas Container — never re-mounted on React state changes */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 
+      {webglError && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#160f0a] p-5 text-amber-50">
+          <div className="w-full max-w-sm rounded-2xl bg-[#22160e] border border-amber-400/45 p-5 text-center shadow-2xl space-y-3">
+            <h2 className="font-display font-extrabold text-lg text-amber-300">
+              3D Graphics Context Paused
+            </h2>
+            <p className="text-xs text-amber-100/80 leading-relaxed">
+              Your browser temporarily paused WebGL graphics for this tab. Tap below to restore the 3D street scene cleanly.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#072012] font-display font-extrabold text-sm border border-emerald-200/80 cursor-pointer"
+            >
+              Reload Game
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Silent background preloader for the next expected cutscene */}
       {!activeCutscene && nextPreloadSrc && (
         <video
@@ -440,16 +580,23 @@ export default function App() {
         />
       )}
 
-      {phase === 'title' && !shopOpen && !activeCutscene && (
-        <TitleOverlay
-          save={save}
-          onStart={handleStartRun}
-          onReplayIntro={handleReplayIntro}
-          onOpenShop={handleOpenShopAt}
-          onSelectDifficulty={handleSelectDifficulty}
-          onToggleMute={handleToggleMute}
-        />
-      )}
+      {phase === 'title' &&
+        !shopOpen &&
+        !achievementsOpen &&
+        !settingsOpen &&
+        !tutorialMode &&
+        !activeCutscene && (
+          <TitleOverlay
+            save={save}
+            onStart={handleStartRun}
+            onReplayIntro={handleReplayIntro}
+            onOpenShop={handleOpenShopAt}
+            onOpenAchievements={() => setAchievementsOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onSelectDifficulty={handleSelectDifficulty}
+            onToggleMute={handleToggleMute}
+          />
+        )}
 
       {showHud && (
         <GameHud
@@ -502,6 +649,31 @@ export default function App() {
         onBuyOrEquipSkin={handleBuyOrEquipSkin}
         onUpgradeGear={handleUpgradeGear}
       />
+
+      <AchievementsModal
+        open={achievementsOpen}
+        save={save}
+        onClose={() => setAchievementsOpen(false)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        save={save}
+        onClose={() => setSettingsOpen(false)}
+        onToggleMute={handleToggleMute}
+        onToggleHaptics={handleToggleHaptics}
+        onReplayTutorial={handleReplayTutorial}
+        onConfirmResetProgress={handleResetAllProgress}
+      />
+
+      <TutorialModal
+        open={tutorialMode !== null}
+        mode={tutorialMode ?? 'replay'}
+        onStartOrConfirm={handleTutorialConfirm}
+        onSkipOrClose={handleTutorialSkip}
+      />
+
+      <AchievementToast achievement={activeAchievementToast} />
 
       <VideoCutsceneOverlay
         src={activeCutscene?.src ?? null}

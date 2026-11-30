@@ -40,6 +40,7 @@ import {
   checkPotholeLaneHazard,
   checkRailwayTurnInput,
   checkTightGaliCollision,
+  clampChaserXToValidLanes,
   computeGearStats,
   computeRunnerSpeed,
   createLaneClearanceTracker,
@@ -68,6 +69,18 @@ import {
   settleUdhaarWithRupees,
   settleUdhaarWithTechCoins,
 } from './progression';
+import {
+  computeCrosswindSway,
+  formatWeatherChallengeToast,
+  getWeatherChallengeProfile,
+} from './weatherChallenge';
+import {
+  WorldObstacleBox,
+  WorldZoneSpan,
+  evaluateTrafficManeuver,
+  getOpenLanesAtWorldZ,
+} from './laneOccupancy';
+import { mapOutcomeToEndingKey } from './achievements';
 import {
   createAsphaltRoadTextures,
   createBazaarFacadeTexture,
@@ -127,9 +140,13 @@ import { HapticsManager } from './haptics';
 export type MidRunCutsceneKind = 'tea_arrive' | 'tea_leave' | 'tea_spill_uturn';
 
 interface ActiveObstacle {
+  vehicleId: number;
   mesh: THREE.Group;
   kind: ObstacleKind;
   lane: number;
+  targetLane: number;
+  currentX: number;
+  laneShiftCooldown: number;
   halfDepth: number;
   isMovingVehicle: boolean;
   brakeLights?: THREE.Group;
@@ -192,17 +209,43 @@ const PACIFIED_REMINDERS = [
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
 
-function detectSoftwareGl(): boolean {
+function createResilientWebGLRenderer(): THREE.WebGLRenderer {
+  const attempts: THREE.WebGLRendererParameters[] = [
+    {
+      antialias: true,
+      powerPreference: 'default',
+      failIfMajorPerformanceCaveat: false,
+    },
+    {
+      antialias: false,
+      powerPreference: 'low-power',
+      alpha: false,
+      stencil: false,
+      failIfMajorPerformanceCaveat: false,
+    },
+  ];
+  let lastError: unknown;
+  for (const opts of attempts) {
+    try {
+      return new THREE.WebGLRenderer(opts);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('THREE.WebGLRenderer: Error creating WebGL context.');
+}
+
+function isSoftwareContext(gl: WebGLRenderingContext | WebGL2RenderingContext | null): boolean {
+  if (!gl) return true;
   try {
-    const gl = document.createElement('canvas').getContext('webgl2');
-    if (!gl) return true;
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    const gpu = String(gl.getParameter(param) ?? '');
     return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -233,6 +276,7 @@ export class TempleRunEngine {
   private worldGroup: THREE.Group;
   private segments: SegmentRecord[] = [];
   private nextSegmentIndex = 0;
+  private nextVehicleId = 1;
   private laneTracker: LaneClearanceTracker = createLaneClearanceTracker();
 
   private runner!: RunnerRig;
@@ -265,6 +309,8 @@ export class TempleRunEngine {
   private legDistance = 0;
   private customLegTarget: number | null = null;
   private totalDistance = 0;
+  private persistedDistanceCursor = 0;
+  private persistedLeg2TechCoins = 0;
   private score = 0;
   /** Leg 1 Indian Rupees (₹1 / ₹2 / ₹5 / ₹10) used ONLY at Sharma Chai Tapri */
   private leg1Rupees = 0;
@@ -367,6 +413,7 @@ export class TempleRunEngine {
 
   // Loop & input state
   private disposed = false;
+  private contextLost = false;
   private frameId = 0;
   private lastTimestamp = 0;
   private hudEmitAccum = 0;
@@ -380,18 +427,15 @@ export class TempleRunEngine {
     this.audio = new GameAudio(initialSave.muted);
     this.haptics = new HapticsManager(initialSave.hapticsEnabled ?? true);
 
-    this.isSoftwareGl = detectSoftwareGl();
+    this.renderer = createResilientWebGLRenderer();
+    this.isSoftwareGl = isSoftwareContext(this.renderer.getContext());
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    const isNarrowMobile = (container.clientWidth || window.innerWidth) < 768;
+    const maxDpr = this.isSoftwareGl ? 1 : isNarrowMobile ? 1.5 : 2;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.96;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
-    );
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -422,10 +466,16 @@ export class TempleRunEngine {
     );
     this.scene.add(this.skyDome);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.envRT.texture;
-    pmrem.dispose();
+    if (!this.isSoftwareGl) {
+      try {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+        this.scene.environment = this.envRT.texture;
+        pmrem.dispose();
+      } catch {
+        this.envRT = null;
+      }
+    }
 
     const initAspect = width / Math.max(1, height);
     this.camera = new THREE.PerspectiveCamera(56, initAspect, 0.1, 175);
@@ -570,7 +620,7 @@ export class TempleRunEngine {
   }
 
   private scheduleNextFrame(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     if (this.isSoftwareGl) {
       this.afterDraw(() => this.tick());
     } else {
@@ -579,13 +629,14 @@ export class TempleRunEngine {
   }
 
   private afterDraw(cb: () => void): void {
+    if (this.disposed || this.contextLost) return;
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    if (gl && typeof gl.fenceSync === 'function') {
+    if (gl && !gl.isContextLost() && typeof gl.fenceSync === 'function') {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       const poll = () => {
-        if (this.disposed) {
-          if (sync) gl.deleteSync(sync);
+        if (this.disposed || this.contextLost) {
+          if (sync && !gl.isContextLost()) gl.deleteSync(sync);
           return;
         }
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
@@ -651,10 +702,27 @@ export class TempleRunEngine {
     const diffCfg = getDifficultyConfig(this.difficulty);
     const activeTarget = this.customLegTarget ?? diffCfg.legDistance;
     const spawnedDist = this.legDistance + Math.max(0, -zPos);
+    const isTitlePhase = this.phase === 'title';
     const nearLandmark = this.phase === 'playing' && spawnedDist >= activeTarget - 54;
     const atLandmarkDoor = this.phase === 'playing' && spawnedDist >= activeTarget - 18;
 
-    const zone = resolveSegmentZone(index, nearLandmark || this.phase === 'title', Math.random);
+    const zone = resolveSegmentZone(index, nearLandmark || isTitlePhase, Math.random);
+    const prevSeg = this.segments[this.segments.length - 1];
+    const prevZone1: SegmentZoneMeta | undefined =
+      prevSeg && prevSeg.index === index - 1
+        ? prevSeg.zone
+        : index > 0
+          ? resolveSegmentZone(index - 1, isTitlePhase)
+          : undefined;
+    const nextZone1 = resolveSegmentZone(
+      index + 1,
+      isTitlePhase || (this.phase === 'playing' && spawnedDist + SEGMENT_LENGTH >= activeTarget - 54)
+    );
+    const nextZone2 = resolveSegmentZone(
+      index + 2,
+      isTitlePhase || (this.phase === 'playing' && spawnedDist + SEGMENT_LENGTH * 2 >= activeTarget - 54)
+    );
+
     const openTurnSides =
       zone.kind === 'railway_turn'
         ? {
@@ -691,8 +759,12 @@ export class TempleRunEngine {
     const pattern = generateSegmentPattern(index, this.streetPhase, Math.random, {
       leg: this.leg,
       difficulty: this.difficulty,
+      weatherId: this.weather,
       laneTracker: this.laneTracker,
       zone,
+      nextZone1,
+      nextZone2,
+      prevZone1,
       spawnedDistMeters: spawnedDist,
       legTargetDistanceMeters: activeTarget,
     });
@@ -702,12 +774,17 @@ export class TempleRunEngine {
     if (!nearLandmark) {
       for (const spec of pattern.obstacles) {
         const built = createObstacleMesh(spec.kind, this.textures);
-        built.mesh.position.set(LANE_X[spec.lane], 0, spec.zOffset);
+        const startX = LANE_X[spec.lane];
+        built.mesh.position.set(startX, 0, spec.zOffset);
         segGroup.add(built.mesh);
         obstacles.push({
+          vehicleId: this.nextVehicleId++,
           mesh: built.mesh,
           kind: spec.kind,
           lane: spec.lane,
+          targetLane: spec.lane,
+          currentX: startX,
+          laneShiftCooldown: 0.45,
           halfDepth: built.halfDepth,
           isMovingVehicle: built.isMovingVehicle,
           brakeLights: built.brakeLights,
@@ -789,11 +866,12 @@ export class TempleRunEngine {
     let hemiGround = cfg.hemiGround;
     let wetness = 0;
 
+    const weatherProfile = getWeatherChallengeProfile(weather);
     if (weather === 'monsoon') {
       skyTop = 0x243447;
       skyMid = 0x45586e;
       fogColor = 0x5c6f82;
-      fogDensity = 0.0145;
+      fogDensity = weatherProfile.fogDensityOverride ?? 0.0175;
       sunColor = 0xdbeafe;
       sunIntensity = 1.15;
       hemiSky = 0x8ea4bd;
@@ -803,7 +881,7 @@ export class TempleRunEngine {
       skyTop = 0x9c5a2c;
       skyMid = 0xd98a42;
       fogColor = 0xe6a15c;
-      fogDensity = 0.0155;
+      fogDensity = weatherProfile.fogDensityOverride ?? 0.0195;
       sunColor = 0xffc670;
       sunIntensity = 2.65;
       hemiSky = 0xffdfb0;
@@ -813,7 +891,7 @@ export class TempleRunEngine {
       skyTop = 0x7b98b8;
       skyMid = 0xbcd3e8;
       fogColor = 0xcfe1f0;
-      fogDensity = 0.0235;
+      fogDensity = weatherProfile.fogDensityOverride ?? 0.0315;
       sunColor = 0xe6f2ff;
       sunIntensity = 1.55;
       hemiSky = 0xdff0ff;
@@ -899,8 +977,8 @@ export class TempleRunEngine {
       ? getWeatherConfig(forcedWeather)
       : rollRandomWeather();
     this.weather = rolledWeather.id;
-    this.weatherToastText = rolledWeather.forecastToast;
-    this.weatherToastTimer = 3.8;
+    this.weatherToastText = formatWeatherChallengeToast(rolledWeather.forecastToast, this.weather);
+    this.weatherToastTimer = 4.4;
     this.applyDifficultyScenery(this.difficulty, this.weather);
     this.waitingForMidRunCutscene = false;
 
@@ -908,6 +986,8 @@ export class TempleRunEngine {
     this.legDistance = 0;
     this.customLegTarget = null;
     this.totalDistance = 0;
+    this.persistedDistanceCursor = 0;
+    this.persistedLeg2TechCoins = 0;
     this.score = 0;
     this.leg1Rupees = 0;
     this.leg2TechCoins = 0;
@@ -1036,10 +1116,12 @@ export class TempleRunEngine {
     const res = settleUdhaarWithRupees(this.save, this.leg1Rupees);
     if (!res.settled) return false;
 
+    const spentRupees = Math.max(0, this.leg1Rupees - res.remainingRupees);
     this.leg1Rupees = res.remainingRupees;
     this.save = res.next;
     this.callbacks.onSaveUpdate((prev) => ({
       ...prev,
+      rupeeBalance: Math.max(0, prev.rupeeBalance - spentRupees),
       udhaarCount: 0,
       udhaarOwedRupees: 0,
     }));
@@ -1089,12 +1171,20 @@ export class TempleRunEngine {
     this.stageBonusCoins = 0;
 
     const finalScore = Math.floor(this.score);
+    const deltaDist = Math.max(0, Math.floor(this.totalDistance) - this.persistedDistanceCursor);
+    this.persistedDistanceCursor += deltaDist;
+    const endingKey = mapOutcomeToEndingKey('stageclear', this.bossVerdict);
     this.isNewBest = finalScore > this.save.bestScore;
     this.callbacks.onSaveUpdate((prev) => ({
       ...prev,
+      totalDistance: prev.totalDistance + deltaDist,
       bestScore: Math.max(prev.bestScore, finalScore),
       bestDistance: Math.max(prev.bestDistance, Math.floor(this.totalDistance)),
       totalTeaCups: prev.totalTeaCups + this.teaCupsCollected,
+      completedEndings:
+        endingKey && !prev.completedEndings.includes(endingKey)
+          ? [...prev.completedEndings, endingKey]
+          : prev.completedEndings,
     }));
 
     this.positionTitleShowcase();
@@ -1127,6 +1217,7 @@ export class TempleRunEngine {
 
     if (!result.paid) return false;
 
+    const spentRupees = Math.max(0, this.leg1Rupees - result.remainingRunCoins);
     this.leg1Rupees = result.remainingRunCoins;
     this.chaiTier = result.tier;
     this.pendingLeg2Tier = result.tier;
@@ -1147,6 +1238,11 @@ export class TempleRunEngine {
         ...prev,
         udhaarCount: result.nextUdhaarCount,
         udhaarOwedRupees: result.nextUdhaarOwedRupees,
+      }));
+    } else if (spentRupees > 0) {
+      this.callbacks.onSaveUpdate((prev) => ({
+        ...prev,
+        rupeeBalance: Math.max(0, prev.rupeeBalance - spentRupees),
       }));
     }
 
@@ -1335,6 +1431,7 @@ export class TempleRunEngine {
   }
 
   public returnToTitle(): void {
+    this.flushProgressNow();
     this.waitingForMidRunCutscene = false;
     this.audio.stopAllGameplayAudio();
     this.weather = 'clear';
@@ -1347,6 +1444,41 @@ export class TempleRunEngine {
     this.positionTitleShowcase();
     this.setPhase('title');
     this.emitHud();
+  }
+
+  /** Flushes any unpersisted run distance & Leg 2 Tech Coins immediately (e.g., on phone background/hide) */
+  public flushProgressNow(): void {
+    const deltaDist = Math.max(0, Math.floor(this.totalDistance) - this.persistedDistanceCursor);
+    const deltaTech = Math.max(0, this.leg2TechCoins - this.persistedLeg2TechCoins);
+    if (deltaDist <= 0 && deltaTech <= 0) return;
+    this.persistedDistanceCursor += deltaDist;
+    this.persistedLeg2TechCoins += deltaTech;
+    const runDist = Math.floor(this.totalDistance);
+    this.callbacks.onSaveUpdate((prev) => ({
+      ...prev,
+      coins: prev.coins + deltaTech,
+      totalTechCoinsCollected: prev.totalTechCoinsCollected + deltaTech,
+      totalDistance: prev.totalDistance + deltaDist,
+      bestDistance: Math.max(prev.bestDistance, runDist),
+    }));
+  }
+
+  /** Applies a freshly wiped save from Tester Reset and cleanly restores the Title Showcase */
+  public applyResetSave(freshSave: SaveData): void {
+    this.totalDistance = 0;
+    this.persistedDistanceCursor = 0;
+    this.leg2TechCoins = 0;
+    this.persistedLeg2TechCoins = 0;
+    this.leg1Rupees = 0;
+    this.updateSave(freshSave);
+    if (this.phase !== 'title') {
+      this.returnToTitle();
+    } else {
+      this.difficulty = freshSave.difficulty;
+      this.streetPhase = getDifficultyPhaseNumber(this.difficulty);
+      this.applyDifficultyScenery(this.difficulty, 'clear');
+      this.emitHud();
+    }
   }
 
   /**
@@ -1793,21 +1925,32 @@ export class TempleRunEngine {
     this.bossQuote = evaluation.quote;
     this.stageBonusCoins = evaluation.bonusCoins;
 
-    // Strictly persist ONLY Leg 2 PC Tech Coins + Boss Verdict Tech Coin bonus (NEVER Leg 1 Rupees!)
-    const totalEarnedTechCoins = this.leg2TechCoins + evaluation.bonusCoins;
+    // Strictly persist ONLY unpersisted Leg 2 PC Tech Coins + Boss Verdict Tech Coin bonus (NEVER Leg 1 Rupees!)
+    const unpersistedLeg2 = Math.max(0, this.leg2TechCoins - this.persistedLeg2TechCoins);
+    this.persistedLeg2TechCoins = this.leg2TechCoins;
+    const totalEarnedTechCoins = unpersistedLeg2 + evaluation.bonusCoins;
+    const deltaDist = Math.max(0, Math.floor(this.totalDistance) - this.persistedDistanceCursor);
+    this.persistedDistanceCursor += deltaDist;
     const finalScore = Math.floor(this.score + evaluation.bonusCoins * 8);
     this.score = finalScore;
     this.isNewBest = finalScore > this.save.bestScore;
     const nextDifficulty = getNextDifficulty(this.difficulty);
+    const endingKey = mapOutcomeToEndingKey('stageclear', evaluation.verdict);
 
     this.callbacks.onSaveUpdate((prev) => ({
       ...prev,
       coins: prev.coins + totalEarnedTechCoins,
+      totalTechCoinsCollected: prev.totalTechCoinsCollected + totalEarnedTechCoins,
+      totalDistance: prev.totalDistance + deltaDist,
       difficulty: nextDifficulty,
       bestScore: Math.max(prev.bestScore, finalScore),
       bestDistance: Math.max(prev.bestDistance, Math.floor(this.totalDistance)),
       highestPhase: Math.max(prev.highestPhase, getDifficultyPhaseNumber(nextDifficulty)),
       totalTeaCups: prev.totalTeaCups + this.teaCupsCollected,
+      completedEndings:
+        endingKey && !prev.completedEndings.includes(endingKey)
+          ? [...prev.completedEndings, endingKey]
+          : prev.completedEndings,
     }));
 
     this.positionTitleShowcase();
@@ -1842,13 +1985,24 @@ export class TempleRunEngine {
 
     const finalScore = Math.floor(this.score);
     this.isNewBest = finalScore > this.save.bestScore;
-    const savedTechCoins = this.leg2TechCoins;
+    const unpersistedLeg2 = Math.max(0, this.leg2TechCoins - this.persistedLeg2TechCoins);
+    this.persistedLeg2TechCoins = this.leg2TechCoins;
+    const deltaDist = Math.max(0, Math.floor(this.totalDistance) - this.persistedDistanceCursor);
+    this.persistedDistanceCursor += deltaDist;
+    const endingKey = mapOutcomeToEndingKey('caught', 'angry_work');
+
     this.callbacks.onSaveUpdate((prev) => ({
       ...prev,
-      coins: prev.coins + savedTechCoins,
+      coins: prev.coins + unpersistedLeg2,
+      totalTechCoinsCollected: prev.totalTechCoinsCollected + unpersistedLeg2,
+      totalDistance: prev.totalDistance + deltaDist,
       bestScore: Math.max(prev.bestScore, finalScore),
       bestDistance: Math.max(prev.bestDistance, Math.floor(this.totalDistance)),
       totalTeaCups: prev.totalTeaCups + this.teaCupsCollected,
+      completedEndings:
+        endingKey && !prev.completedEndings.includes(endingKey)
+          ? [...prev.completedEndings, endingKey]
+          : prev.completedEndings,
     }));
 
     this.positionTitleShowcase();
@@ -1857,7 +2011,7 @@ export class TempleRunEngine {
   }
 
   private tick(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     const now = performance.now();
     const rawDt = (now - this.lastTimestamp) / 1000;
     this.lastTimestamp = now;
@@ -2252,6 +2406,16 @@ export class TempleRunEngine {
     const dz = this.speed * dt;
     this.legDistance += dz;
     this.totalDistance += dz;
+    const distDeltaToPersist = Math.floor(this.totalDistance) - this.persistedDistanceCursor;
+    if (distDeltaToPersist >= 50) {
+      this.persistedDistanceCursor += distDeltaToPersist;
+      const snapshotDist = Math.floor(this.totalDistance);
+      this.callbacks.onSaveUpdate((prev) => ({
+        ...prev,
+        totalDistance: prev.totalDistance + distDeltaToPersist,
+        bestDistance: Math.max(prev.bestDistance, snapshotDist),
+      }));
+    }
     this.score +=
       dz * 2.1 * this.speedMultiplier * (this.isTurboDashActive() || isTurboHeadstart ? 2 : 1);
 
@@ -2311,9 +2475,15 @@ export class TempleRunEngine {
       this.bossRig.root.visible = false;
     }
 
-    // Snappy 3-lane lateral motion & banking lean
+    // Snappy 3-lane lateral motion & banking lean (modulated by weather surface grip, e.g., wet Monsoon asphalt)
+    const weatherProfile = getWeatherChallengeProfile(this.weather);
     const targetX = LANE_X[this.currentLane];
-    this.playerX = THREE.MathUtils.damp(this.playerX, targetX, gear.laneLerpSpeed, dt);
+    this.playerX = THREE.MathUtils.damp(
+      this.playerX,
+      targetX,
+      gear.laneLerpSpeed * weatherProfile.lateralGripScale,
+      dt
+    );
     this.laneLean = THREE.MathUtils.damp(this.laneLean, (targetX - this.playerX) * 0.24, 14, dt);
 
     const wasAirborne = this.playerY > 0.08;
@@ -2394,17 +2564,24 @@ export class TempleRunEngine {
       seg.group.position.z += dz;
     }
 
+    // Build unified WorldZoneSpan list once per frame for both Chaser steering & Traffic AI
+    const worldZones: WorldZoneSpan[] = this.segments.map((seg) => ({
+      kind: seg.zone.kind,
+      segFrontZ: seg.group.position.z,
+      segBackZ: seg.group.position.z - SEGMENT_LENGTH,
+      potholeLane: seg.zone.potholeLane,
+      galiAllowedLanes: seg.zone.galiAllowedLanes,
+    }));
+
     // Compute valid open lanes at the chasers' Z band (z in [-1..9]) so chasers NEVER clip buildings, Tight Gali walls, or closed pothole lanes!
     let chaserAllowedLanes: number[] = [0, 1, 2];
-    for (const seg of this.segments) {
-      const segFrontZ = seg.group.position.z;
-      const segBackZ = segFrontZ - SEGMENT_LENGTH;
-      if (segFrontZ >= -1.5 && segBackZ <= 9.5) {
-        if (seg.zone.kind === 'pothole_lane' && seg.zone.potholeLane !== undefined) {
-          chaserAllowedLanes = chaserAllowedLanes.filter((l) => l !== seg.zone.potholeLane);
-        } else if (seg.zone.kind === 'tight_gali' && seg.zone.galiAllowedLanes) {
+    for (const wz of worldZones) {
+      if (wz.segFrontZ >= -1.5 && wz.segBackZ <= 9.5) {
+        if (wz.kind === 'pothole_lane' && wz.potholeLane !== undefined) {
+          chaserAllowedLanes = chaserAllowedLanes.filter((l) => l !== wz.potholeLane);
+        } else if (wz.kind === 'tight_gali' && wz.galiAllowedLanes) {
           chaserAllowedLanes = chaserAllowedLanes.filter((l) =>
-            seg.zone.galiAllowedLanes!.includes(l)
+            wz.galiAllowedLanes!.includes(l)
           );
         }
       }
@@ -2423,6 +2600,17 @@ export class TempleRunEngine {
       runSpeed: this.speed,
       allowedLanes: chaserAllowedLanes,
     });
+
+    // Strict per-chaser-Z lane clamp so every individual chaser stays out of potholes & Tight Gali walls at its exact worldZ
+    for (const chaser of this.customerPack.members) {
+      if (chaser.status !== 'chasing') continue;
+      const openAtZ = getOpenLanesAtWorldZ(chaser.worldZ, worldZones);
+      const clampedX = clampChaserXToValidLanes(chaser.worldX, openAtZ);
+      if (Math.abs(clampedX - chaser.worldX) > 0.01) {
+        chaser.worldX = THREE.MathUtils.damp(chaser.worldX, clampedX, 14, dt);
+        chaser.root.position.x = chaser.worldX;
+      }
+    }
 
     // Special Indian street zones: Pothole Lane-Closures, Tight Galis & 5 Assam Roadblock 90° Turns
     let currentActiveZone: RoadZoneKind = 'normal';
@@ -2621,12 +2809,17 @@ export class TempleRunEngine {
     this.turnRoadblockKind = nextRoadblockKind;
     this.turnPromptUrgent = nextTurnUrgent;
 
-    // Build flat obstacle list for zero-clipping forward-lane braking & chaser knockback checks
-    const laneObstacles: Array<{ seg: SegmentRecord; obs: ActiveObstacle; worldZ: number }> = [];
+    // Build flat obstacle list for unified lane-occupancy merge-or-brake AI & chaser knockback checks
+    const worldObstacleBoxes: WorldObstacleBox[] = [];
     for (const seg of this.segments) {
       for (const obs of seg.obstacles) {
         if (!obs.hit && obs.mesh.visible) {
-          laneObstacles.push({ seg, obs, worldZ: seg.group.position.z + obs.localZ });
+          worldObstacleBoxes.push({
+            id: obs.vehicleId,
+            lane: obs.lane,
+            worldZ: seg.group.position.z + obs.localZ,
+            halfDepth: obs.halfDepth,
+          });
         }
       }
     }
@@ -2634,26 +2827,36 @@ export class TempleRunEngine {
     for (const seg of this.segments) {
       for (const obs of seg.obstacles) {
         if (obs.isMovingVehicle && !obs.hit) {
+          obs.laneShiftCooldown = Math.max(0, obs.laneShiftCooldown - dt);
           const myWorldZ = seg.group.position.z + obs.localZ;
-          // Scan ahead in the same lane (traveling toward +Z) to prevent ANY vehicle/obstacle clipping!
-          let minGapAhead = Infinity;
-          for (const other of laneObstacles) {
-            if (other.obs === obs || other.obs.lane !== obs.lane) continue;
-            if (other.worldZ > myWorldZ) {
-              const bumperGap =
-                other.worldZ - other.obs.halfDepth - (myWorldZ + obs.halfDepth);
-              if (bumperGap < minGapAhead) {
-                minGapAhead = bumperGap;
-              }
-            }
-          }
+          const canShiftNow =
+            obs.laneShiftCooldown <= 0 &&
+            Math.abs(obs.currentX - LANE_X[obs.targetLane]) < 0.25;
 
-          if (minGapAhead < 5.5) {
+          const maneuver = evaluateTrafficManeuver({
+            vehicleId: obs.vehicleId,
+            currentLane: obs.lane,
+            worldZ: myWorldZ,
+            halfDepth: obs.halfDepth,
+            canShiftNow,
+            difficulty: this.difficulty,
+            weatherId: this.weather,
+            zones: worldZones,
+            obstacles: worldObstacleBoxes,
+          });
+
+          if (maneuver.action === 'merge_left' || maneuver.action === 'merge_right') {
+            obs.targetLane = maneuver.targetLane;
+            obs.lane = maneuver.targetLane;
+            obs.laneShiftCooldown = 1.65;
+            obs.braking = false;
+            if (obs.brakeLights) obs.brakeLights.visible = false;
+            // Sync box lane immediately so following vehicles respect the merged lane this frame
+            const box = worldObstacleBoxes.find((b) => b.id === obs.vehicleId);
+            if (box) box.lane = obs.lane;
+          } else if (maneuver.action === 'brake') {
             obs.braking = true;
-            obs.currentTrafficSpeed =
-              minGapAhead <= 1.25
-                ? 0
-                : Math.max(0, obs.currentTrafficSpeed - 36 * dt);
+            obs.currentTrafficSpeed = Math.max(0, obs.currentTrafficSpeed - 38 * dt);
             if (obs.brakeLights) obs.brakeLights.visible = true;
             if (!obs.brakeHornPlayed && myWorldZ > -44 && myWorldZ < 6) {
               obs.brakeHornPlayed = true;
@@ -2670,11 +2873,17 @@ export class TempleRunEngine {
             if (obs.brakeLights) obs.brakeLights.visible = false;
           }
 
+          const targetLaneX = LANE_X[obs.targetLane];
+          obs.currentX = THREE.MathUtils.damp(obs.currentX, targetLaneX, 7.5, dt);
+          obs.mesh.position.x = obs.currentX;
+          obs.mesh.rotation.y = THREE.MathUtils.clamp((targetLaneX - obs.currentX) * 0.18, -0.26, 0.26);
+
           obs.localZ += obs.currentTrafficSpeed * dt;
           obs.mesh.position.z = obs.localZ;
         }
 
         const worldZ = seg.group.position.z + obs.localZ;
+        const obsX = obs.isMovingVehicle ? obs.currentX : LANE_X[obs.lane];
 
         // Subtle procedural doppler whoosh + horn blip when oncoming vehicle passes close to player!
         if (
@@ -2683,7 +2892,7 @@ export class TempleRunEngine {
           !obs.passByPlayed &&
           worldZ > -1.0 &&
           worldZ < 2.4 &&
-          Math.abs(this.playerX - LANE_X[obs.lane]) < 3.6
+          Math.abs(this.playerX - obsX) < 3.6
         ) {
           obs.passByPlayed = true;
           this.audio.playVehiclePassBy(this.speed / 22);
@@ -2697,7 +2906,6 @@ export class TempleRunEngine {
           worldZ > 0.8 &&
           worldZ < 9.5
         ) {
-          const obsX = LANE_X[obs.lane];
           for (const chaser of this.customerPack.members) {
             if (chaser.status !== 'chasing') continue;
             if (
@@ -2717,7 +2925,7 @@ export class TempleRunEngine {
           !obs.nearMissed &&
           worldZ > 0.35 &&
           worldZ < 2.4 &&
-          Math.abs(this.playerX - LANE_X[obs.lane]) < 3.05
+          Math.abs(this.playerX - obsX) < 3.05
         ) {
           obs.nearMissed = true;
           this.score += 50 * this.speedMultiplier;
@@ -2807,6 +3015,12 @@ export class TempleRunEngine {
               const isSurging = this.rupeeSurgeTimer > 0;
               const val = isSurging ? baseVal * 2 : baseVal;
               this.leg1Rupees += val;
+              // Persist ₹ Rupees balance & cumulative Rupee counter immediately to phone storage
+              this.callbacks.onSaveUpdate((prev) => ({
+                ...prev,
+                rupeeBalance: prev.rupeeBalance + val,
+                totalRupeesCollected: prev.totalRupeesCollected + val,
+              }));
               this.audio.playCoin(this.coinCombo);
               this.spawnBurst(
                 this.playerX,
@@ -2826,9 +3040,15 @@ export class TempleRunEngine {
                 this.showCallout('₹10 CHAI MONEY READY!', '#34d399');
               }
             } else {
-              // Leg 2: PC Tech Coins (persisted to Shop & Gear bank!)
+              // Leg 2: PC Tech Coins (persisted immediately to Shop & Gear bank + phone storage!)
               const val = pickup.currencyValue ?? 1;
               this.leg2TechCoins += val;
+              this.persistedLeg2TechCoins += val;
+              this.callbacks.onSaveUpdate((prev) => ({
+                ...prev,
+                coins: prev.coins + val,
+                totalTechCoinsCollected: prev.totalTechCoinsCollected + val,
+              }));
               this.audio.playTechCoin(this.coinCombo);
               this.spawnBurst(this.playerX, this.playerY + 1.05, 0, 0x22d3ee, 7);
             }
@@ -2864,8 +3084,7 @@ export class TempleRunEngine {
     this.cameraShake = steppedShake.state;
     const shakeX = steppedShake.offset.offsetX;
     const shakeY = steppedShake.offset.offsetY;
-    const windSwayX =
-      this.weather === 'summer_loo' ? Math.sin(this.runAnimTime * 1.65) * 0.24 : 0;
+    const windSwayX = computeCrosswindSway(this.weather, this.runAnimTime);
 
     const baseChaseFov = this.getResponsiveFov(58, 80);
     const targetFov = Math.min(
@@ -3395,6 +3614,16 @@ export class TempleRunEngine {
 
   private onContextLost = (e: Event): void => {
     e.preventDefault();
+    this.contextLost = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+  };
+
+  private onContextRestored = (): void => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    this.lastTimestamp = performance.now();
+    this.scheduleNextFrame();
   };
 
   private attachEventListeners(): void {
@@ -3407,6 +3636,7 @@ export class TempleRunEngine {
     el.addEventListener('pointermove', this.onPointerMove);
     el.addEventListener('pointerup', this.onPointerUp);
     el.addEventListener('webglcontextlost', this.onContextLost);
+    el.addEventListener('webglcontextrestored', this.onContextRestored);
   }
 
   private initSpeedStreaks(): void {
@@ -3478,6 +3708,7 @@ export class TempleRunEngine {
     el.removeEventListener('pointermove', this.onPointerMove);
     el.removeEventListener('pointerup', this.onPointerUp);
     el.removeEventListener('webglcontextlost', this.onContextLost);
+    el.removeEventListener('webglcontextrestored', this.onContextRestored);
 
     this.audio.dispose();
     this.envRT?.dispose();

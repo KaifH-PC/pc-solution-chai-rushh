@@ -1,5 +1,5 @@
 import React from 'react';
-import { Film, Play, Shirt, Volume2, VolumeX, Wrench } from 'lucide-react';
+import { Film, Play, Settings, Shirt, Trophy, Volume2, VolumeX, Wrench } from 'lucide-react';
 import {
   CHARACTERS,
   DIFFICULTY_LIST,
@@ -9,6 +9,7 @@ import {
   SKINS,
 } from '../game/types';
 import { getShopRecommendations } from '../game/progression';
+import { ACHIEVEMENTS } from '../game/achievements';
 import { PortraitAvatar, TechCoinIcon } from './GameIcons';
 
 interface TitleOverlayProps {
@@ -16,6 +17,8 @@ interface TitleOverlayProps {
   onStart: () => void;
   onReplayIntro: () => void;
   onOpenShop: (tab: ShopTab) => void;
+  onOpenAchievements: () => void;
+  onOpenSettings: () => void;
   onSelectDifficulty: (diff: DifficultyId) => void;
   onToggleMute: () => void;
 }
@@ -25,6 +28,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onStart,
   onReplayIntro,
   onOpenShop,
+  onOpenAchievements,
+  onOpenSettings,
   onSelectDifficulty,
   onToggleMute,
 }) => {
@@ -32,6 +37,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   const activeRunner =
     CHARACTERS.find((c) => c.id === save.selectedCharacter) ?? CHARACTERS[0];
   const equippedSkin = SKINS.find((s) => s.id === save.equippedSkin) ?? SKINS[0];
+  const unlockedCount = save.unlockedAchievements?.length ?? 0;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-5">
@@ -57,6 +63,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </div>
 
           <div className="pointer-events-auto flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenAchievements}
+              data-open-achievements="true"
+              aria-label={`Achievements: ${unlockedCount} of ${ACHIEVEMENTS.length} unlocked`}
+              title="Achievements"
+              className="flex items-center justify-center gap-1.5 h-9 sm:h-10 px-2.5 rounded-lg bg-[#160f0a]/92 border border-amber-400/40 text-amber-200 hover:bg-[#2a1c13] transition-colors cursor-pointer shadow-lg"
+            >
+              <Trophy className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-300 shrink-0" />
+              <span className="font-mono-num text-[11px] sm:text-xs font-bold text-amber-100">
+                {unlockedCount}/{ACHIEVEMENTS.length}
+              </span>
+            </button>
             <button
               type="button"
               onClick={onReplayIntro}
@@ -227,10 +246,22 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </div>
         </div>
 
-        {/* Tiny non-intrusive single-line control text at the very bottom */}
-        <p className="text-[10px] sm:text-[11px] text-amber-100/80 hud-stroke-sm text-center whitespace-nowrap overflow-hidden text-ellipsis max-w-full px-2 mt-0.5">
-          Swipe / Arrows · Up Jump · Down Roll · Turn at Railway Crossings
-        </p>
+        {/* Compact footer row neatly below the U-shaped dock: small Settings icon + subtle control hint */}
+        <div className="pointer-events-auto flex items-center justify-center gap-2 max-w-full px-2 mt-0.5">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            data-open-settings="true"
+            aria-label="Settings"
+            title="Settings"
+            className="flex items-center justify-center w-7 h-7 rounded-lg bg-[#160f0a]/90 hover:bg-[#2a1c13] border border-amber-400/35 text-amber-200/90 hover:text-amber-100 transition-colors cursor-pointer shadow-md shrink-0"
+          >
+            <Settings className="w-3.5 h-3.5" />
+          </button>
+          <p className="text-[10px] sm:text-[11px] text-amber-100/80 hud-stroke-sm text-center whitespace-nowrap overflow-hidden text-ellipsis">
+            Swipe / Arrows · Up Jump · Down Roll · Turn at Roadblocks
+          </p>
+        </div>
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 import {
   ABILITIES,
   AbilityId,
+  AchievementId,
   BossVerdict,
   CHARACTERS,
   CharacterId,
@@ -9,6 +10,7 @@ import {
   DIFFICULTY_LIST,
   DifficultyConfig,
   DifficultyId,
+  EndingKey,
   EndingSfxKind,
   GamePhase,
   GEARS,
@@ -32,6 +34,13 @@ import {
   WeatherConfig,
   WeatherId,
 } from './types';
+import {
+  ACHIEVEMENTS,
+  TUTORIAL_STORAGE_KEY,
+  setHasSeenTutorialFlag,
+} from './achievements';
+import { resolveSegmentLaneReservation } from './laneOccupancy';
+import { getWeatherChallengeProfile } from './weatherChallenge';
 
 export const SAVE_STORAGE_KEY = 'pc_solution_chai_rush_v2';
 const LEGACY_STORAGE_KEY = 'chai_rush_save_v1';
@@ -151,6 +160,10 @@ export function rollRandomWeather(rng: () => number = Math.random): WeatherConfi
 export function createDefaultSaveData(): SaveData {
   return {
     coins: 240,
+    rupeeBalance: 0,
+    totalRupeesCollected: 0,
+    totalTechCoinsCollected: 0,
+    totalDistance: 0,
     bestScore: 0,
     bestDistance: 0,
     highestPhase: 1,
@@ -172,6 +185,8 @@ export function createDefaultSaveData(): SaveData {
     hasSeenControlsHint: false,
     udhaarCount: 0,
     udhaarOwedRupees: 0,
+    completedEndings: [],
+    unlockedAchievements: [],
   };
 }
 
@@ -241,20 +256,66 @@ export function loadSaveData(): SaveData {
           ? parsed.totalTeaBags
           : 0;
 
+    const validEndingKeys: EndingKey[] = ['all_chai', 'boss_and_me', 'boss_only', 'caught'];
+    const completedEndings: EndingKey[] = Array.isArray(parsed.completedEndings)
+      ? Array.from(
+          new Set<EndingKey>(
+            parsed.completedEndings.filter((k): k is EndingKey =>
+              validEndingKeys.includes(k as EndingKey)
+            )
+          )
+        )
+      : [];
+
+    const validAchievementIds = new Set<AchievementId>(ACHIEVEMENTS.map((a) => a.id));
+    const unlockedAchievements: AchievementId[] = Array.isArray(parsed.unlockedAchievements)
+      ? Array.from(
+          new Set<AchievementId>(
+            parsed.unlockedAchievements.filter((id): id is AchievementId =>
+              validAchievementIds.has(id as AchievementId)
+            )
+          )
+        )
+      : [];
+
+    const coins =
+      typeof parsed.coins === 'number' && Number.isFinite(parsed.coins)
+        ? Math.max(0, Math.floor(parsed.coins))
+        : fallback.coins;
+    const bestDistance =
+      typeof parsed.bestDistance === 'number' && Number.isFinite(parsed.bestDistance)
+        ? Math.max(0, Math.floor(parsed.bestDistance))
+        : 0;
+    const rupeeBalance =
+      typeof parsed.rupeeBalance === 'number' && Number.isFinite(parsed.rupeeBalance)
+        ? Math.max(0, Math.floor(parsed.rupeeBalance))
+        : 0;
+    const totalRupeesCollected =
+      typeof parsed.totalRupeesCollected === 'number' && Number.isFinite(parsed.totalRupeesCollected)
+        ? Math.max(rupeeBalance, Math.floor(parsed.totalRupeesCollected))
+        : rupeeBalance;
+    const totalTechCoinsCollected =
+      typeof parsed.totalTechCoinsCollected === 'number' &&
+      Number.isFinite(parsed.totalTechCoinsCollected)
+        ? Math.max(0, Math.floor(parsed.totalTechCoinsCollected))
+        : Math.max(0, coins - fallback.coins);
+    const totalDistance =
+      typeof parsed.totalDistance === 'number' && Number.isFinite(parsed.totalDistance)
+        ? Math.max(bestDistance, Math.floor(parsed.totalDistance))
+        : bestDistance;
+
     return {
       // Preserve existing saved balance seamlessly as PC Tech Coins
-      coins:
-        typeof parsed.coins === 'number' && Number.isFinite(parsed.coins)
-          ? Math.max(0, Math.floor(parsed.coins))
-          : fallback.coins,
+      coins,
+      rupeeBalance,
+      totalRupeesCollected,
+      totalTechCoinsCollected,
+      totalDistance,
       bestScore:
         typeof parsed.bestScore === 'number' && Number.isFinite(parsed.bestScore)
           ? Math.max(0, Math.floor(parsed.bestScore))
           : 0,
-      bestDistance:
-        typeof parsed.bestDistance === 'number' && Number.isFinite(parsed.bestDistance)
-          ? Math.max(0, Math.floor(parsed.bestDistance))
-          : 0,
+      bestDistance,
       highestPhase:
         typeof parsed.highestPhase === 'number' && Number.isFinite(parsed.highestPhase)
           ? Math.max(1, Math.floor(parsed.highestPhase))
@@ -279,6 +340,8 @@ export function loadSaveData(): SaveData {
         typeof parsed.udhaarOwedRupees === 'number' && Number.isFinite(parsed.udhaarOwedRupees)
           ? Math.max(0, Math.floor(parsed.udhaarOwedRupees))
           : 0,
+      completedEndings,
+      unlockedAchievements,
     };
   } catch {
     return fallback;
@@ -292,6 +355,25 @@ export function persistSaveData(save: SaveData): void {
   } catch {
     // Ignore storage quota issues
   }
+}
+
+/**
+ * Tester-only full progress wipe: clears saved ₹ Rupees, PC Tech Coins, distance,
+ * completed endings, achievements, gear/skins, Udhaar tab, and `chaiRush_hasSeenTutorial`
+ * so the true first-time experience can be tested cleanly anytime.
+ */
+export function resetAllSavedProgress(): SaveData {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(SAVE_STORAGE_KEY);
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+      window.localStorage.removeItem(TUTORIAL_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+  setHasSeenTutorialFlag(false);
+  return createDefaultSaveData();
 }
 
 function clampGearLevel(val: unknown): number {
@@ -1394,8 +1476,15 @@ export function checkMissedRoadblockTurn(
 export interface GenerateSegmentOptions {
   leg?: RunLeg;
   difficulty?: DifficultyId;
+  weatherId?: WeatherId;
   laneTracker?: LaneClearanceTracker;
   zone?: SegmentZoneMeta;
+  /** Upcoming segment +1 zone (18m ahead) for pothole/gali/turn approach buffers */
+  nextZone1?: SegmentZoneMeta;
+  /** Upcoming segment +2 zone (36m ahead) for turn traffic clearance */
+  nextZone2?: SegmentZoneMeta;
+  /** Preceding segment -1 zone (18m behind) so oncoming traffic never drives backward into a pit/gali/turn */
+  prevZone1?: SegmentZoneMeta;
   /** Distance (m) along the current leg where this segment starts — enforces 80m power-up buffer */
   spawnedDistMeters?: number;
   /** Target distance (m) of the current leg — enforces 80m power-up buffer before landmark */
@@ -1470,18 +1559,64 @@ export function generateSegmentPattern(
     return { obstacles, pickups };
   }
 
-  const playableLanes: number[] =
-    zone.kind === 'pothole_lane' && zone.potholeLane !== undefined
-      ? [0, 1, 2].filter((l) => l !== zone.potholeLane)
-      : zone.kind === 'tight_gali' && zone.galiAllowedLanes && zone.galiAllowedLanes.length > 0
-        ? [...zone.galiAllowedLanes]
-        : [0, 1, 2];
+  // Unified Lane-Occupancy Reservation across current zone + 20m pothole / 14m gali / 25m turn buffers
+  const reservation = resolveSegmentLaneReservation({
+    zone,
+    nextZone1: opts?.nextZone1,
+    nextZone2: opts?.nextZone2,
+    prevZone1: opts?.prevZone1,
+  });
+
+  // Clear 25m approach runway ahead of every 90-degree Assam Roadblock Turn:
+  // zero vehicles or cluttered blockers crowding the turn decision window!
+  if (reservation.clearTurnApproach) {
+    const upcomingTurn = opts?.nextZone1?.kind === 'railway_turn' ? opts.nextZone1 : undefined;
+    const guideLane =
+      upcomingTurn?.turnAvailability === 'left' || upcomingTurn?.turnDirection === -1
+        ? 0
+        : upcomingTurn?.turnAvailability === 'right' || upcomingTurn?.turnDirection === 1
+          ? 2
+          : 1;
+    const safeGuideLane = reservation.playableLanes.includes(guideLane)
+      ? guideLane
+      : reservation.playableLanes[0];
+    if (leg === 'to_teashop') {
+      pickups.push({
+        lane: safeGuideLane,
+        zOffset: -10.0,
+        y: 0.95,
+        type: 'coin',
+        currencyKind: 'rupee_2',
+        currencyValue: 2,
+      });
+    } else {
+      for (let i = 0; i < 3; i++) {
+        pickups.push({
+          lane: safeGuideLane,
+          zOffset: -4.5 - i * 3.8,
+          y: 0.95,
+          type: 'coin',
+          currencyKind: 'tech_coin',
+          currencyValue: 1,
+        });
+      }
+    }
+    return { obstacles, pickups };
+  }
+
+  const playableLanes: number[] = reservation.playableLanes;
+  const weatherProfile = getWeatherChallengeProfile(opts?.weatherId ?? 'clear');
 
   const canPlaceInLane = (lane: number, zOffset: number, kind: ObstacleKind): boolean => {
+    if (!playableLanes.includes(lane)) return false;
+    const placingVehicle = isMovingVehicle(kind);
+    if (placingVehicle && !reservation.vehiclesPermitted) {
+      return false;
+    }
+
     const worldZ = segBaseZ + zOffset;
     const prevZ = tracker.lastObstacleZ[lane];
     const distFromPrev = Math.abs(prevZ - worldZ);
-    const placingVehicle = isMovingVehicle(kind);
     const prevWasVehicle = tracker.lastWasVehicle[lane];
 
     // Moving vehicles drive toward +Z (toward earlier obstacles in the same lane),
@@ -1542,18 +1677,34 @@ export function generateSegmentPattern(
     return { obstacles, pickups };
   }
 
-  // Easy mode inserts wider calm spacing on every other odd breather
-  const isBreatherWave =
+  const effectiveTwoBlockChance = Math.max(
+    0.1,
+    Math.min(0.86, diffCfg.twoBlockChance + weatherProfile.twoBlockBonus)
+  );
+  const effectiveComboChance = Math.max(
+    0.08,
+    Math.min(0.82, diffCfg.comboChance + weatherProfile.comboBonus)
+  );
+  const effectiveVehicleChance = reservation.vehiclesPermitted
+    ? Math.max(0.08, Math.min(0.7, diffCfg.vehicleChance + weatherProfile.vehicleChanceBonus))
+    : 0;
+
+  // Easy mode inserts wider calm spacing on every other odd breather; Monsoon intensifies density
+  const baseBreatherWave =
     segmentIndex % 5 === 0 || (diffCfg.obstacleGapSegments >= 2 && segmentIndex % 4 === 2);
+  const isBreatherWave =
+    baseBreatherWave &&
+    (weatherProfile.skipBreatherChance <= 0 || rng() >= weatherProfile.skipBreatherChance);
   const isJumpSlideCombo =
     !isBreatherWave &&
     segmentIndex >= 4 &&
     (segmentIndex % 7 === 4 || (difficulty === 'hard' && segmentIndex % 7 === 1));
   const isVehicleWave =
+    reservation.vehiclesPermitted &&
     !isBreatherWave &&
     !isJumpSlideCombo &&
     segmentIndex >= 4 &&
-    (segmentIndex % 6 === 3 || rng() < diffCfg.vehicleChance * 0.65);
+    (segmentIndex % 6 === 3 || rng() < effectiveVehicleChance * 0.65);
 
   const safeLane = playableLanes[Math.floor(rng() * playableLanes.length)];
   const staticHazards: ObstacleKind[] = [
@@ -1577,10 +1728,10 @@ export function generateSegmentPattern(
       ? 1
       : 0
     : isVehicleWave
-      ? rng() < diffCfg.twoBlockChance
+      ? rng() < effectiveTwoBlockChance
         ? 2
         : 1
-      : rng() < diffCfg.twoBlockChance
+      : rng() < effectiveTwoBlockChance
         ? 2
         : 1;
   const blockerCount = Math.min(maxBlockersAllowed, rawBlockerCount);
@@ -1606,7 +1757,7 @@ export function generateSegmentPattern(
     });
   } else {
     for (const lane of chosenLanes) {
-      const wantVehicle = rng() < diffCfg.vehicleChance;
+      const wantVehicle = reservation.vehiclesPermitted && rng() < effectiveVehicleChance;
       const preferredKind = wantVehicle
         ? vehiclePool[Math.floor(rng() * vehiclePool.length)]
         : staticHazards[Math.floor(rng() * staticHazards.length)];
@@ -1637,7 +1788,7 @@ export function generateSegmentPattern(
       }
       safeLaneAction = 'jump_slide_combo';
     }
-  } else if (!isBreatherWave && !isVehicleWave && rng() < diffCfg.comboChance + 0.14) {
+  } else if (!isBreatherWave && !isVehicleWave && rng() < effectiveComboChance + 0.14) {
     const isJump = rng() < 0.54;
     const actionKind = isJump
       ? JUMPABLE_OBSTACLES[Math.floor(rng() * JUMPABLE_OBSTACLES.length)]
